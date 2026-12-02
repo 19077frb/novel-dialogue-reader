@@ -52,3 +52,28 @@
   .ndr-reader-workspace .ndr-reader-content { max-height: none; overflow: visible; }
   .ndr-reader-workspace .ndr-reader-main { padding: 18px 14px; }
 }
+
+/* Pure reading keeps the mounted reader and background task observers in place. */
+.ndr-shell:has(.ndr-reader[data-focus-mode="true"]) { display: block; max-width: none; }
+.ndr-shell:has(.ndr-reader[data-focus-mode="true"]) > .ndr-shell-header,
+.ndr-shell:has(.ndr-reader[data-focus-mode="true"]) > .ndr-skip-link,
+.ndr-shell:has(.ndr-reader[data-focus-mode="true"]) .ndr-shell-workspace > :not(.ndr-main) { display: none; }
+.ndr-shell:has(.ndr-reader[data-focus-mode="true"]) .ndr-shell-workspace { padding: 0; }
+.ndr-reader[data-focus-mode="true"] { padding: 56px 12px 12px; margin: 0; }
+.ndr-reader[data-focus-mode="true"] .ndr-reader-header,
+.ndr-reader[data-focus-mode="true"] .ndr-reader-workspace-toolbar,
+.ndr-reader[data-focus-mode="true"] .ndr-reader-navigation-panel,
+.ndr-reader[data-focus-mode="true"] .ndr-reader-resize-handle,
+.ndr-reader[data-focus-mode="true"] .ndr-reader-text-handle,
+.ndr-reader[data-focus-mode="true"] .ndr-reader-text-canvas > .hint,
+.ndr-reader[data-focus-mode="true"] .ndr-quote-legend,
+.ndr-reader[data-focus-mode="true"] .ndr-chapter-navigation { display: none; }
+.ndr-reader[data-focus-mode="true"] .ndr-reader-document-panel { flex: 1 !important; }
+.ndr-reader[data-focus-mode="true"] .ndr-reader-main { margin-top: 0; padding-block: 0; border: 0; box-shadow: var(--ndr-shadow-none); background: var(--ndr-bg); }
+.ndr-reader[data-focus-mode="true"] .ndr-reader-content { height: calc(100dvh - 68px); max-height: calc(100dvh - 68px); overflow-y: auto; overscroll-behavior-y: contain; }
+.ndr-reader[data-focus-mode="true"] .ndr-document { padding-bottom: 16px; }
+.ndr-reader-focus-exit { position: fixed; top: 16px; right: 20px; z-index: 10; font-size: .75rem; padding: 6px 10px; min-height: 32px; color: var(--ndr-muted); background: var(--ndr-bg); opacity: .75; }
+.ndr-reader-focus-exit:is(:hover, :focus-visible) { opacity: 1; }
+
+.ndr-continuous-chapter { margin-top: 40px; }
+.ndr-reader-end { padding: 24px 0; text-align: center; }

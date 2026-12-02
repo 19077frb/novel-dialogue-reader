@@ -34,6 +34,7 @@ export interface DocumentRendererProps {
   onQuoteClick?: (quoteId: string) => void
   onBookmark?: (positionCp: number, text: string) => void
   bookmarkPending?: boolean
+  pureReading?: boolean
 }
 
 function nodeKey(node: ContentNodeOut): string {
@@ -131,6 +132,7 @@ function renderAnnotatedText(
   to: number,
   onQuoteClick?: (quoteId: string) => void,
   pendingReviewQuotes: NonNullable<AnnotationsResponse['pending_review_quotes']> = [],
+  pureReading = false,
 ): ReactNode[] {
   const parts: ReactNode[] = []
   for (const slice of sliceByAnnotations(annotations, from, to)) {
@@ -156,7 +158,7 @@ function renderAnnotatedText(
     }
     const color = annotationColor(annotation)
     const label = annotation.label
-    const showLabel = Boolean(label) && slice.start === annotation.start_cp
+    const showLabel = !pureReading && Boolean(label) && slice.start === annotation.start_cp
     parts.push(
       <span
         key={`${annotation.quote_id}-${slice.start}`}
@@ -176,7 +178,7 @@ function renderAnnotatedText(
             : undefined
         }
         title={
-          annotation.status === 'UNKNOWN'
+          pureReading ? undefined : annotation.status === 'UNKNOWN'
             ? '证据不足：不指定说话人（无色无编号）'
             : annotation.speaker_description
               ? `${label ?? '说话人'}：${annotation.speaker_description}`
@@ -283,6 +285,7 @@ function NodeView({
   onQuoteClick,
   onBookmark,
   bookmarkPending,
+  pureReading,
 }: {
   node: ContentNodeOut
   bookId: string
@@ -293,12 +296,14 @@ function NodeView({
   onQuoteClick?: (quoteId: string) => void
   onBookmark?: (positionCp: number, text: string) => void
   bookmarkPending?: boolean
+  pureReading?: boolean
 }) {
   const payload = nodePayload(node)
   const common = {
     className: `ndr-node ndr-node-${node.node_type}`,
     'data-testid': 'ndr-node',
     'data-node-id': node.node_id,
+    'data-chapter-id': node.chapter_id ?? undefined,
     'data-node-type': node.node_type,
     'data-start-cp': node.start_cp,
     'data-end-cp': node.end_cp,
@@ -345,7 +350,7 @@ function NodeView({
   )
   const candidateTree = buildCandidateTree(relevant)
   const renderRange = (from: number, to: number) =>
-    relevant.length > 0
+    pureReading ? renderAnnotatedText(node.text, node.start_cp, payload.ruby, relevantAnnotations, from, to, undefined, [], true) : relevant.length > 0
       ? renderNodes(
           candidateTree,
           node.text,
@@ -367,10 +372,10 @@ function NodeView({
           onQuoteClick,
           pendingReviewQuotes,
         )
-  const text = onBookmark && node.node_type === 'paragraph'
+  const text = node.node_type === 'paragraph'
     ? <span className="ndr-paragraph" data-paragraph-start={node.start_cp} data-paragraph-end={nodeEnd}>
         {renderRange(node.start_cp, nodeEnd)}
-        {node.text.trim() && <button type="button" className="ndr-paragraph-bookmark" disabled={bookmarkPending}
+        {onBookmark && node.text.trim() && <button type="button" className="ndr-paragraph-bookmark" disabled={bookmarkPending}
           aria-label={`保存书签：${node.text.trim().slice(0, 40)}`} title={bookmarkPending ? '正在保存书签，请等待本次保存完成。' : '保存这段话为书签'}
           onClick={event => { event.stopPropagation(); onBookmark(node.start_cp, node.text) }}><BookmarkPlus size="1em" aria-hidden="true" /></button>}
       </span>
@@ -408,6 +413,7 @@ export function DocumentRenderer({
   onQuoteClick,
   onBookmark,
   bookmarkPending,
+  pureReading = false,
 }: DocumentRendererProps) {
   const [settings] = useGeneralSettings()
   const reviewIndex = useMemo(() => new SpanIndex(pendingReviewQuotes,
@@ -434,9 +440,10 @@ export function DocumentRenderer({
             candidates={spans[index].candidates}
             annotations={spans[index].annotations}
             pendingReviewQuotes={spans[index].pendingReviews}
-            onNodeClick={onNodeClick}
-            onQuoteClick={onQuoteClick}
-            onBookmark={onBookmark}
+            pureReading={pureReading}
+            onNodeClick={pureReading ? undefined : onNodeClick}
+            onQuoteClick={pureReading ? undefined : onQuoteClick}
+            onBookmark={pureReading ? undefined : onBookmark}
             bookmarkPending={bookmarkPending}
           />
         ))}
