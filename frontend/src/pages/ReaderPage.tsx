@@ -4,6 +4,7 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Bookmark, List, Download } from 'lucide-react'
 
 import { ReaderWorkspace } from '../components/ReaderWorkspace'
+import { ContinuousReaderChapter } from '../components/ContinuousReaderChapter'
 import { useReaderLayoutStore } from '../stores/readerLayoutStore'
 
 import { annotationKeys, fetchAnnotations } from '../api/annotations'
@@ -19,6 +20,7 @@ import {
 import { addBookmark, bookmarkKey } from '../api/bookmarks'
 import { BookmarkList } from '../components/BookmarkList'
 import { useReadingProgress } from '../hooks/useReadingProgress'
+import { usePureReadingMode } from '../hooks/usePureReadingMode'
 import { getGeneralSettings, useGeneralSettings } from '../settings/preferences'
 import type { ChapterOut, ContentNodeOut, ReadingMode } from '../api/types'
 import { ChapterNavigation } from '../components/ChapterNavigation'
@@ -80,9 +82,14 @@ export default function ReaderPage() {
   const catalogRevision = useBatchCatalogRevision(bookId)
   const catalogRefreshTimer = useRef<number | null>(null)
   const documentRef = useRef<HTMLDivElement>(null)
+  const { pureReading, changeMode, cancelRestore } = usePureReadingMode(documentRef)
+  const [streamCount, setStreamCount] = useState(0)
+  const [visibleChapterId, setVisibleChapterId] = useState<string | null>(null)
+  const pendingPage = useRef<string | null>(null)
+  const chapterTopPending = useRef(false)
   const [chapterId, setChapterId] = useState<string | null>(null)
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [pages, setPages] = useState<ContentNodeOut[][]>([])
+  const [pageCursor, setPageCursor] = useState<{ scope: string; cursor: string | null }>({ scope: '', cursor: null })
+  const [contentPages, setContentPages] = useState<{ scope: string; pages: Map<string | null, ContentNodeOut[]> }>({ scope: '', pages: new Map() })
   const [notice, setNotice] = useState<string | null>(null)
   const [showCandidates, setShowCandidates] = useState(() => getGeneralSettings().showCandidates)
   const [showAnnotations, setShowAnnotations] = useState(() => getGeneralSettings().showAnnotations)
@@ -102,6 +109,10 @@ export default function ReaderPage() {
     queryFn: ({ signal }) => fetchBook(bookId as string, signal),
     enabled: Boolean(bookId),
   })
+
+  const contentScope = JSON.stringify([bookId, book.data?.active_version_id, chapterId])
+  const cursor = pageCursor.scope === contentScope ? pageCursor.cursor : null
+  const setCursor = useCallback((next: string | null) => setPageCursor({ scope: contentScope, cursor: next }), [contentScope])
 
   const chapters = useQuery({
     queryKey: queryKeys.chapters(bookId ?? ''),
@@ -123,9 +134,12 @@ export default function ReaderPage() {
   }, [catalogRevision, bookId, queryClient])
 
   const content = useQuery({
-    queryKey: queryKeys.content(bookId ?? '', chapterId, cursor),
-    queryFn: ({ signal }) =>
-      fetchContent(bookId as string, { chapterId, cursor, limit: 500 }, signal),
+    queryKey: [...queryKeys.content(bookId ?? '', chapterId, cursor), book.data?.active_version_id],
+    queryFn: async ({ signal }) => {
+      const result = await fetchContent(bookId as string, { chapterId, cursor, limit: 500 }, signal)
+      if (result.book_version_id !== book.data?.active_version_id) throw new Error('原文版本已改变，请重新打开阅读页。')
+      return result
+    },
     enabled: Boolean(bookId) && chapterId !== null,
   })
 
@@ -160,16 +174,17 @@ export default function ReaderPage() {
   }, [bookId, requestedChapterId, requestedPosition, location.key, book.data, chapters.data])
 
   useEffect(() => {
-    setPages([])
-    setCursor(null)
-  }, [chapterId])
+    pendingPage.current = null
+    if (!content.data || content.data.chapter_id !== chapterId) return
+    const pageNodes = content.data.nodes
+    setContentPages(previous => {
+      const pages = previous.scope === contentScope ? new Map(previous.pages) : new Map<string | null, ContentNodeOut[]>()
+      pages.set(cursor, pageNodes)
+      return { scope: contentScope, pages }
+    })
+  }, [content.data, cursor, chapterId, contentScope])
 
-  useEffect(() => {
-    if (!content.data) return
-    setPages((previous) => (cursor ? [...previous, content.data.nodes] : [content.data.nodes]))
-  }, [content.data, cursor])
-
-  const nodes = useMemo(() => pages.flat(), [pages])
+  const nodes = useMemo(() => contentPages.scope === contentScope ? [...contentPages.pages.values()].flat() : [], [contentPages, contentScope])
   const candidates = useMemo<CandidateRange[]>(
     () =>
       [...new Map((quotes.data?.pages.flatMap(page => page.items) ?? [])
@@ -269,6 +284,8 @@ export default function ReaderPage() {
     enabled: Boolean(bookId),
   })
 
+  useEffect(() => { setStreamCount(0); setVisibleChapterId(chapterId) }, [chapterId, bookId, book.data?.active_version_id])
+
   const handleScroll = useCallback(() => {
     const container = documentRef.current
     if (!container || container.dataset.layoutAdjusting === 'true') return
@@ -278,8 +295,12 @@ export default function ReaderPage() {
       container.querySelectorAll<HTMLElement>('[data-node-id]'),
     ) as HTMLElement[]
     const startCp = findCurrentStartCp(elements, Math.max(0, bounds.top))
-    if (startCp !== null && !content.isFetching) persist(startCp, readingMode)
-  }, [persist, readingMode, content.isFetching])
+    if (pureReading && startCp !== null) {
+      const visibleChapter = chapters.data?.find(chapter => startCp >= chapter.start_cp && startCp < chapter.end_cp)
+      if (visibleChapter) setVisibleChapterId(visibleChapter.id)
+    }
+    if (startCp !== null && !content.isFetching && content.data?.chapter_id === chapterId && !chapterTopPending.current) persist(startCp, readingMode)
+  }, [persist, readingMode, content.isFetching, content.data, chapterId, pureReading, chapters.data])
 
   useEffect(() => {
     window.addEventListener('scroll', handleScroll, { passive: true })
@@ -287,10 +308,14 @@ export default function ReaderPage() {
   }, [handleScroll])
 
   const handleChapterSelect = useCallback(
-    (chapter: ChapterOut, targetCp?: number) => {
+    (chapter: ChapterOut, targetCp?: number, preserveAnchor = false) => {
+      if (!preserveAnchor) cancelRestore()
       const position = targetCp != null && Number.isInteger(targetCp) && targetCp >= chapter.start_cp && targetCp <= chapter.end_cp
         ? Math.min(targetCp, Math.max(chapter.start_cp, chapter.end_cp - 1)) : null
       if (documentRef.current) documentRef.current.scrollTop = 0
+      chapterTopPending.current = position === null && chapter.id !== chapterId
+      pendingPage.current = null
+      setCursor(null)
       setChapterId(chapter.id)
       setResumeCp(position)
       setResumeRequestKey(`chapter-navigation:${++chapterNavigationRequest.current}`)
@@ -298,7 +323,7 @@ export default function ReaderPage() {
       setNotice(null)
       persist(position ?? chapter.start_cp, readingMode, true)
     },
-    [persist, readingMode],
+    [persist, readingMode, setCursor, chapterId, cancelRestore],
   )
   const chapterIndex = chapters.data?.findIndex(chapter => chapter.id === chapterId) ?? -1
   const previousChapter = chapterIndex > 0 ? chapters.data?.[chapterIndex - 1] : undefined
@@ -308,6 +333,62 @@ export default function ReaderPage() {
     : chapterIndex < 0 ? '没有可切换的章节。' : undefined
   const previousReason = chapterNavigationReason ?? (!previousChapter ? '已经是第一章。' : undefined)
   const nextReason = chapterNavigationReason ?? (!nextChapter ? '已经是最后一章。' : undefined)
+
+  useEffect(() => {
+    if (content.isFetching || !content.isSuccess || content.data.chapter_id !== chapterId) return
+    if (chapterTopPending.current && (nodes.length > 0 || content.data.nodes.length === 0)) {
+      chapterTopPending.current = false
+      if (documentRef.current) {
+        documentRef.current.scrollTop = 0
+        if (getComputedStyle(documentRef.current).overflowY === 'visible') documentRef.current.scrollIntoView?.({ block: 'start' })
+      }
+    }
+  }, [nodes, chapterId, content.data, content.isSuccess, content.isFetching])
+
+  const loadNextContentPage = useCallback(() => {
+    const next = content.data?.next_cursor
+    if (!next || content.data?.chapter_id !== chapterId || content.isFetching || content.isError || pendingPage.current === next) return
+    pendingPage.current = next
+    setCursor(next)
+  }, [chapterId, content.data, content.isFetching, content.isError, setCursor])
+
+  useEffect(() => {
+    if (!pureReading || streamCount !== 0) return
+    const container = documentRef.current
+    if (!container) return
+    const loadNearEnd = () => {
+      if (container.dataset.layoutAdjusting === 'true' || content.isFetching || content.isError || !content.isSuccess || content.data.chapter_id !== chapterId) return
+      if (container.scrollHeight - container.clientHeight - container.scrollTop > container.clientHeight) return
+      if (content.data.next_cursor) loadNextContentPage()
+      else if (nextChapter && !nextReason) setStreamCount(1)
+    }
+    container.addEventListener('scroll', loadNearEnd, { passive: true })
+    container.addEventListener('reader-layout-ready', loadNearEnd)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(loadNearEnd)
+    observer?.observe(container)
+    loadNearEnd()
+    return () => { container.removeEventListener('scroll', loadNearEnd); container.removeEventListener('reader-layout-ready', loadNearEnd); observer?.disconnect() }
+  }, [pureReading, streamCount, nodes, content.data, content.isFetching, content.isError, content.isSuccess, chapterId, nextChapter, nextReason, loadNextContentPage])
+
+  const exitPureReading = useCallback(() => {
+    const container = documentRef.current
+    const elements = Array.from(container?.querySelectorAll<HTMLElement>('[data-node-id]') ?? [])
+    const cp = findCurrentStartCp(elements, Math.max(0, container?.getBoundingClientRect().top ?? 0))
+    const visibleChapter = cp === null ? null : chapters.data?.find(chapter => cp >= chapter.start_cp && cp < chapter.end_cp)
+    // Capture before removing the appended chapters; restoration can wait for the
+    // regular reader to load that paragraph, including any preceding content pages.
+    changeMode(false)
+    if (visibleChapter && cp !== null && visibleChapter.id !== chapterId) handleChapterSelect(visibleChapter, cp, true)
+  }, [changeMode, chapterId, chapters.data, handleChapterSelect])
+
+  useEffect(() => {
+    if (!pureReading) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); exitPureReading() }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [pureReading, exitPureReading])
 
   const focusQuote = useCallback((quoteId: string | null | undefined) => {
     if (!quoteId) return
@@ -324,7 +405,8 @@ export default function ReaderPage() {
     : ''
 
   return (
-    <div className="ndr-page ndr-reader">
+    <div className="ndr-page ndr-reader" data-focus-mode={pureReading}>
+      {pureReading && <button type="button" className="ndr-reader-focus-exit" data-testid="reader-focus-exit" title="退出纯净阅读（Esc）" onClick={exitPureReading}>退出纯净阅读</button>}
       <header className="ndr-reader-header card ndr-page-header">
         <div>
           <h2>{book.data?.title ?? '载入中…'}</h2>
@@ -333,6 +415,7 @@ export default function ReaderPage() {
             {encodingLabel ? ` · ${encodingLabel}` : ''}
             {book.data ? ` · 最后读到：${book.data.last_read_chapter_title ?? activeChapter?.title ?? '尚未记录'}` : ''}
           </p>
+          <button type="button" data-testid="reader-focus-enter" onClick={() => { setSelectedQuote(null); setExportOpen(false); setNotice(null); setStreamCount(0); setVisibleChapterId(chapterId); changeMode(true) }}>纯净阅读</button>
         </div>
         <nav className="ndr-book-nav" aria-label="本书导航">
           <Link to={`/books/${bookId}/preview${chapterId ? `?chapterId=${encodeURIComponent(chapterId)}` : ''}`}>预览与处理</Link>
@@ -346,21 +429,6 @@ export default function ReaderPage() {
           <Link to="/library">返回书架</Link>
         </nav>
       </header>
-
-      {notice && (
-        <p className="hint" data-testid="reader-notice">
-          {notice}
-        </p>
-      )}
-      {book.isError && (
-        <ReadErrorNotice
-          label="书籍读取失败"
-          error={book.error}
-          retrying={book.isFetching}
-          onRetry={() => void book.refetch()}
-          testId="book-read-error"
-        />
-      )}
 
       <ReaderWorkspace chapterTitle={activeChapter?.title} navigation={
         <aside className="card ndr-reader-sidebar">
@@ -410,7 +478,7 @@ export default function ReaderPage() {
             />
           )}
           <ReaderBatchMessage bookId={bookId} />
-          <AutomaticProcessing bookId={bookId} bookVersionId={book.data?.active_version_id} chapterId={chapterId} />
+          <AutomaticProcessing bookId={bookId} bookVersionId={book.data?.active_version_id} chapterId={pureReading ? visibleChapterId ?? chapterId : chapterId} />
           {chapters.isPending && <p className="hint">正在读取目录…</p>}
           </div>
           {(sidebarTab === 'bookmarks' || visitedBookmarks[bookId]) && <div key={bookId} id="bookmark-panel" role="tabpanel" aria-labelledby="bookmark-tab" hidden={sidebarTab !== 'bookmarks'}>
@@ -421,10 +489,26 @@ export default function ReaderPage() {
         </aside>
       }>
         <div className="card ndr-reader-main">
-        <section className="ndr-reader-content" ref={documentRef} onScroll={handleScroll}>
+        <section className="ndr-reader-content" data-testid="reader-content" ref={documentRef} onScroll={handleScroll}>
+      {notice && (
+        <p className="hint" data-testid="reader-notice">
+          {notice}
+        </p>
+      )}
+      {book.isError && (
+        <ReadErrorNotice
+          label="书籍读取失败"
+          error={book.error}
+          retrying={book.isFetching}
+          onRetry={() => void book.refetch()}
+          testId="book-read-error"
+        />
+      )}
+
           {chapterId === null && <p className="hint">这本书没有可显示的章节。</p>}
-          {content.isPending && chapterId !== null && <p className="hint">正在读取正文…</p>}
-          {content.isError && (
+          {pureReading && chapters.isError && <ReadErrorNotice label="目录读取失败" error={chapters.error} retrying={chapters.isFetching} onRetry={() => void chapters.refetch()} testId="focus-chapters-error" />}
+          {content.isPending && chapterId !== null && nodes.length === 0 && <p className="hint">正在读取正文…</p>}
+          {content.isError && (!pureReading || nodes.length === 0) && (
             <ReadErrorNotice
               label="正文读取失败"
               error={content.error}
@@ -469,7 +553,7 @@ export default function ReaderPage() {
                   </select>
                 </label>}
               </div>
-              {quotes.isError && (
+              {!pureReading && quotes.isError && (
                 <ReadErrorNotice
                   label={quotes.isFetchNextPageError ? '后续候选引语读取失败' : '候选引语读取失败'}
                   error={quotes.error}
@@ -478,7 +562,7 @@ export default function ReaderPage() {
                   testId="quotes-read-error"
                 />
               )}
-              {quotes.hasNextPage && !quotes.isFetchNextPageError && (
+              {!pureReading && quotes.hasNextPage && !quotes.isFetchNextPageError && (
                 <div>
                   <button type="button" disabled={quotes.isFetching}
                     title={quotes.isFetching ? '正在读取候选引语，请等待完成。' : undefined}
@@ -488,7 +572,7 @@ export default function ReaderPage() {
                   {quotes.isFetching && <p className="hint">正在读取候选引语，请等待完成。</p>}
                 </div>
               )}
-              {readingMode === 'initial' && annotations.data && (
+              {!pureReading && readingMode === 'initial' && annotations.data && (
                 <p className="hint" data-testid="reader-horizon">
                   初读：只显示到位置 {annotations.data.visible_horizon_cp ?? '—'} 为止的证据
                   {annotations.data.counts.withheld > 0
@@ -504,7 +588,7 @@ export default function ReaderPage() {
                   对白标注读取失败，请稍后重试。
                 </p>
               )}
-              {showAnnotations && (annotations.data?.legend?.length ?? 0) > 0 && (
+              {!pureReading && showAnnotations && (annotations.data?.legend?.length ?? 0) > 0 && (
                 <SpeakerLegend
                   legend={annotations.data?.legend ?? []}
                   onFocus={(item) => focusQuote(item.first_quote_id)}
@@ -512,6 +596,7 @@ export default function ReaderPage() {
               )}
               <DocumentRenderer
                 bookId={bookId}
+                pureReading={pureReading}
                 nodes={nodes}
                 candidates={showCandidates ? candidates : []}
                 annotations={annotationItems}
@@ -526,7 +611,11 @@ export default function ReaderPage() {
               />
             </>
           )}
-          {content.data?.next_cursor && (
+          {pureReading && nodes.length > 0 && content.isFetching && <p className="hint" role="status">正在读取后续正文…</p>}
+          {pureReading && nodes.length > 0 && content.isError && <ReadErrorNotice
+            label="后续正文读取失败" error={content.error} retrying={content.isFetching}
+            onRetry={() => void content.refetch()} testId="focus-content-error" />}
+          {!pureReading && content.data?.next_cursor && (
             <button
               type="button"
               onClick={() => setCursor(content.data?.next_cursor ?? null)}
@@ -535,6 +624,18 @@ export default function ReaderPage() {
               加载本章后续内容
             </button>
           )}
+          {pureReading && chapters.data?.slice(chapterIndex + 1, chapterIndex + 1 + streamCount).map((chapter, offset) => {
+            const index = chapterIndex + 1 + offset
+            return <ContinuousReaderChapter key={`${bookId}:${book.data?.active_version_id}:${chapter.id}`} bookId={bookId}
+              versionId={book.data?.active_version_id} chapter={chapter} readingMode={readingMode} showAnnotations={showAnnotations}
+              containerRef={documentRef} lastChapter={index === chapters.data!.length - 1}
+              onTailReady={() => {
+                // Near-end is measured by the tail component. Short chapters can
+                // fill the one-screen buffer without becoming the top paragraph.
+                if (index === chapterIndex + streamCount && index < chapters.data!.length - 1) setStreamCount(count => count === offset + 1 ? count + 1 : count)
+              }} />
+          })}
+          {pureReading && !nextChapter && content.isSuccess && !content.data.next_cursor && <p className="hint ndr-reader-end" role="status">已到全书末尾</p>}
         </section>
         <nav className="ndr-chapter-navigation" aria-label="章节切换">
           <button type="button" disabled={Boolean(previousReason)}

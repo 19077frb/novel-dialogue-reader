@@ -216,6 +216,11 @@ describe('ReaderPage', () => {
 
   it('重扫刷新从首页重算游标，书籍版本变化也从首页读取', async () => {
     let revision = 0
+    let activeVersion = 'v1'
+    const contentFixture = vi.mocked(booksApi.fetchContent).getMockImplementation()!
+    vi.mocked(booksApi.fetchContent).mockImplementation(async (...args) => ({
+      ...await contentFixture(...args), book_version_id: activeVersion,
+    }))
     vi.mocked(booksApi.fetchQuotes).mockImplementation(async (_id, query) => ({
       items: [{ ...quotesFor('c1').items[0], quote_id: `r${revision}-${query?.cursor ?? 'first'}` }],
       next_cursor: query?.cursor ? null : `cursor-r${revision}`,
@@ -226,6 +231,7 @@ describe('ReaderPage', () => {
         revision++
         void client.invalidateQueries({ queryKey: ['quotes', 'b1'] })
       }}>测试重扫刷新</button><button onClick={() => {
+        activeVersion = 'v2'
         client.setQueryData(booksApi.queryKeys.book('b1'), { ...BOOK, active_version_id: 'v2' })
       }}>测试版本变化</button><ReaderPage /></>
     }
@@ -356,6 +362,173 @@ describe('ReaderPage', () => {
     expect(screen.getByRole('button', { name: '上一章' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '下一章' })).toBeDisabled()
   })
+  it('纯净阅读保留正文节点，退出和 Esc 恢复普通阅读交互', async () => {
+    act(() => updateGeneralSettings({ showReviewMarkers: true }))
+    renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c2')
+    await screen.findByText(/第二章的正文/)
+    const section = document.querySelector<HTMLElement>('.ndr-reader-content')!
+    const paragraph = section.querySelector('[data-node-id]')!
+    expect(within(section).getByRole('button', { name: /保存书签/ })).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('reader-focus-enter'))
+    expect(document.querySelector('.ndr-reader')).toHaveAttribute('data-focus-mode', 'true')
+    expect(document.querySelector('.ndr-reader-content')).toBe(section)
+    expect(section.querySelector('[data-node-id]')).toBe(paragraph)
+    expect(within(section).queryByRole('button', { name: /保存书签/ })).not.toBeInTheDocument()
+    expect(within(section).queryByRole('img', { name: '对白待确认' })).not.toBeInTheDocument()
+    const annotation = within(section).getByTestId('annotation-span')
+    expect(annotation.style.color).toBeTruthy()
+    expect(annotation).not.toHaveAttribute('title')
+    const calls = vi.mocked(booksApi.fetchQuoteDetail).mock.calls.length
+    fireEvent.click(annotation)
+    expect(booksApi.fetchQuoteDetail).toHaveBeenCalledTimes(calls)
+    await userEvent.click(screen.getByTestId('reader-focus-exit'))
+    expect(within(section).getByRole('button', { name: /保存书签/ })).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('reader-focus-enter'))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(document.querySelector('.ndr-reader')).not.toHaveAttribute('data-focus-mode', 'true')
+    expect(section.querySelector('[data-node-id]')).toBe(paragraph)
+  })
+
+  it('纯净阅读按顺序追加本章500节点分页和下一章，保留前文与各章初读边界，预载不改变进度', async () => {
+    const third = { ...CHAPTERS[1], id: 'c3', ordinal: 2, title: '第三章', start_cp: 61, end_cp: 70 }
+    vi.mocked(booksApi.fetchChapters).mockResolvedValue([...CHAPTERS, third])
+    vi.mocked(booksApi.fetchContent).mockImplementation(async (_id, query) => ({
+      book_id: 'b1', book_version_id: 'v1', canonical_length_cp: 70,
+      chapter_id: query?.chapterId ?? null, start_cp: 0, end_cp: 70,
+      nodes: query?.chapterId === 'c1'
+        ? query?.cursor
+          ? [{ ...nodesFor('c1')[0], node_id: 'tail', text: '本章最后一段' }]
+          : Array.from({ length: 500 }, (_, index) => ({ ...nodesFor('c1')[0], node_id: `page-${index}` }))
+        : query?.chapterId === 'c3' ? [{ ...nodesFor('c2')[0], node_id: 'third', chapter_id: 'c3', start_cp: 61, end_cp: 70, text: '第三章的正文' }] : nodesFor(query?.chapterId ?? 'c1'),
+      next_cursor: query?.chapterId === 'c1' && !query?.cursor ? 'tail-page' : null,
+    }))
+    renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c1')
+    await waitFor(() => expect(screen.getAllByTestId('ndr-node')).toHaveLength(500))
+    const section = document.querySelector<HTMLElement>('.ndr-reader-content')!
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect
+    const streamBounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === 'continuous-chapter' ? { top: 1500, bottom: 2000 } as DOMRect : originalBounds.call(this)
+    })
+    Object.defineProperties(section, { clientHeight: { configurable: true, value: 500 }, scrollHeight: { configurable: true, value: 1500 } })
+    await userEvent.click(screen.getByTestId('reader-focus-enter'))
+    const first = screen.getAllByTestId('ndr-node')[0]
+    section.style.overflowY = 'auto'
+    delete section.dataset.layoutAdjusting
+    section.scrollTop = 500
+    fireEvent.scroll(section)
+    await screen.findByText('本章最后一段')
+    await screen.findByText(/第二章的正文/)
+    expect(screen.getAllByTestId('ndr-node')).toHaveLength(502)
+    expect(screen.getAllByTestId('ndr-node')[0]).toBe(first)
+    expect(section.scrollTop).toBe(500)
+    expect(vi.mocked(booksApi.fetchContent).mock.calls.map(call => [call[1]?.chapterId, call[1]?.cursor]))
+      .toEqual([['c1', null], ['c1', 'tail-page'], ['c2', null]])
+    expect(booksApi.saveReadingProgress).not.toHaveBeenCalled()
+    expect(annotationsApi.fetchAnnotations).toHaveBeenCalledWith('b1', expect.objectContaining({ startCp: 0, endCp: 20, visibleHorizonCp: 20 }), expect.anything())
+    expect(annotationsApi.fetchAnnotations).toHaveBeenCalledWith('b1', expect.objectContaining({ startCp: 21, endCp: 60, visibleHorizonCp: 60 }), expect.anything())
+    vi.spyOn(section, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 500 } as DOMRect)
+    vi.spyOn(screen.getByTestId('continuous-chapter'), 'getBoundingClientRect').mockReturnValue({ top: 50, bottom: 800 } as DOMRect)
+    for (const node of section.querySelectorAll<HTMLElement>('[data-node-id]')) {
+      const visible = Number(node.dataset.startCp) === 21
+      vi.spyOn(node, 'getBoundingClientRect').mockReturnValue({ top: visible ? 50 : -100, bottom: visible ? 100 : -50 } as DOMRect)
+    }
+    fireEvent.scroll(section)
+    await screen.findByText('第三章的正文')
+    await waitFor(() => expect(booksApi.saveReadingProgress).toHaveBeenCalledWith('b1', expect.objectContaining({ readPositionCp: 21 })))
+    expect(screen.getByText('已到全书末尾')).toBeInTheDocument()
+    expect(vi.mocked(annotationsApi.fetchAnnotations).mock.calls.filter(call => call[1].startCp === 0)
+      .every(call => call[1].visibleHorizonCp === 20)).toBe(true)
+    await userEvent.click(screen.getByTestId('reader-focus-exit'))
+    await waitFor(() => expect(document.querySelector('[data-testid="continuous-chapter"]')).toBeNull())
+    expect(screen.getByText(/第二章的正文/)).toBeInTheDocument()
+    expect(screen.queryByText('本章最后一段')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '下一章' })).toHaveAttribute('title', '下一章：第三章')
+    streamBounds.mockRestore()
+  })
+
+  it('下一短章尾部进入预读范围时继续拼接，不等待视口顶部跨章，也不保存预载章首', async () => {
+    vi.mocked(booksApi.fetchChapters).mockResolvedValue([...CHAPTERS,
+      { ...CHAPTERS[1], id: 'c3', ordinal: 2, title: '第三章', start_cp: 61, end_cp: 70 },
+    ])
+    vi.mocked(booksApi.fetchContent).mockImplementation(async (_id, query) => ({
+      book_id: 'b1', book_version_id: 'v1', canonical_length_cp: 70,
+      chapter_id: query?.chapterId ?? null, start_cp: 0, end_cp: 70, next_cursor: null,
+      nodes: query?.chapterId === 'c3'
+        ? [{ ...nodesFor('c2')[0], chapter_id: 'c3', start_cp: 61, end_cp: 70, text: '第三章短正文' }]
+        : nodesFor(query?.chapterId ?? 'c1'),
+    }))
+    renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c1')
+    await screen.findByText(/第一章的正文/)
+    const section = screen.getByTestId('reader-content')
+    Object.defineProperties(section, { clientHeight: { configurable: true, value: 700 }, scrollHeight: { configurable: true, value: 800 } })
+    vi.spyOn(section, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 700 } as DOMRect)
+    // The first chapter remains at the viewport top; the next short chapter is already near the bottom.
+    await userEvent.click(screen.getByTestId('reader-focus-enter'))
+    delete section.dataset.layoutAdjusting
+    fireEvent.scroll(section)
+    await screen.findByText('第三章短正文')
+    expect(screen.getAllByTestId('continuous-chapter').map(chapter => chapter.dataset.chapterId)).toEqual(['c2', 'c3'])
+    expect(booksApi.saveReadingProgress).not.toHaveBeenCalled()
+  })
+
+  it('纯净续载失败保留本章正文，滚轮不越章，重试仅重读失败分页', async () => {
+    let attempts = 0
+    vi.mocked(booksApi.fetchChapters).mockResolvedValue([CHAPTERS[0]])
+    vi.mocked(booksApi.fetchContent).mockImplementation(async (_id, query) => {
+      if (query?.cursor && attempts++ === 0) throw new Error('测试后续分页失败')
+      return {
+        book_id: 'b1', book_version_id: 'v1', canonical_length_cp: 60,
+        chapter_id: query?.chapterId ?? null, start_cp: 0, end_cp: 60,
+        nodes: query?.cursor ? [{ ...nodesFor('c1')[0], node_id: 'tail', text: '重试后续正文' }] : nodesFor('c1'),
+        next_cursor: query?.cursor ? null : 'tail-page',
+      }
+    })
+    renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c1')
+    await screen.findByText(/第一章的正文/)
+    const section = document.querySelector<HTMLElement>('.ndr-reader-content')!
+    await userEvent.click(screen.getByTestId('reader-focus-enter'))
+    const alert = await screen.findByTestId('focus-content-error')
+    expect(alert).toHaveTextContent('测试后续分页失败')
+    expect(within(section).getByText(/第一章的正文/)).toBeInTheDocument()
+    fireEvent.wheel(section, { deltaY: 100 })
+    fireEvent.scroll(section)
+    expect(attempts).toBe(1)
+    expect(vi.mocked(booksApi.fetchContent).mock.calls.every(call => call[1]?.chapterId === 'c1')).toBe(true)
+    await userEvent.click(within(alert).getByRole('button', { name: '重新读取' }))
+    await screen.findByText('重试后续正文')
+    expect(within(section).getByText(/第一章的正文/)).toBeInTheDocument()
+    expect(vi.mocked(booksApi.fetchContent).mock.calls.map(call => call[1]?.cursor)).toEqual([null, 'tail-page', 'tail-page'])
+  })
+
+  it('纯净预读下一章失败保留前文与重试入口，恢复后最后一章停止追加', async () => {
+    let attempts = 0
+    vi.mocked(booksApi.fetchContent).mockImplementation(async (_id, query) => {
+      if (query?.chapterId === 'c2' && attempts++ === 0) throw new Error('测试正文读取失败')
+      return {
+        book_id: 'b1', book_version_id: 'v1', canonical_length_cp: 60,
+        chapter_id: query?.chapterId ?? null, start_cp: 0, end_cp: 60,
+        nodes: nodesFor(query?.chapterId ?? 'c1'), next_cursor: null,
+      }
+    })
+    renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c1')
+    await screen.findByText(/第一章的正文/)
+    await userEvent.click(screen.getByTestId('reader-focus-enter'))
+    const section = document.querySelector<HTMLElement>('.ndr-reader-content')!
+    const alert = await screen.findByTestId('continuous-content-error')
+    expect(alert).toHaveTextContent('后续正文读取失败：测试正文读取失败')
+    expect(within(section).getByText(/第一章的正文/)).toBeInTheDocument()
+    fireEvent.wheel(section, { deltaY: 100 })
+    expect(attempts).toBe(1)
+    await userEvent.click(within(alert).getByRole('button', { name: '重新读取' }))
+    await screen.findByText(/第二章的正文/)
+    const calls = vi.mocked(booksApi.fetchContent).mock.calls.length
+    fireEvent.scroll(section)
+    fireEvent.wheel(section, { deltaY: 100 })
+    expect(booksApi.fetchContent).toHaveBeenCalledTimes(calls)
+    expect(screen.getByText('已到全书末尾')).toBeInTheDocument()
+    expect(screen.getByTestId('reader-focus-exit')).toBeInTheDocument()
+  })
+
   beforeEach(() => {
     useReaderLayoutStore.setState({ sidebarOpen: true, sidebarSize: 25, tabs: {} })
     act(() => updateGeneralSettings({ showReviewMarkers: false, enableExperimentalFeatures: true, enableInitialReading: true }))

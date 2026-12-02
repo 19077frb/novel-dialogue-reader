@@ -228,6 +228,47 @@ describe('DocumentRenderer 标注投影', () => {
     } as AnnotationItemOut
   }
 
+  it('纯净阅读保留人物配色与注音，移除交互和辅助标记，退出后恢复', () => {
+    act(() => updateGeneralSettings({ showReviewMarkers: true }))
+    const onQuoteClick = vi.fn()
+    const onNodeClick = vi.fn()
+    const onBookmark = vi.fn()
+    const props = {
+      bookId: 'b1',
+      nodes: [{ ...node, payload: { ruby: [{ start_cp: 101, end_cp: 102, base: '雨', rt: 'あめ' }] } }],
+      annotations: [annotation({})],
+      candidates: [{ quoteId: 'candidate', startCp: 106, endCp: 112 }],
+      pendingReviewQuotes: [{ quote_id: 'q1', start_cp: 100, end_cp: 106 }],
+      onQuoteClick, onNodeClick, onBookmark,
+    }
+    const view = render(<DocumentRenderer {...props} />)
+    const color = screen.getByTestId('annotation-span').style.color
+    expect(color).toBeTruthy()
+    expect(screen.getByRole('img', { name: '对白待确认' })).toBeInTheDocument()
+    view.rerender(<DocumentRenderer {...props} pureReading />)
+    const span = screen.getByTestId('annotation-span')
+    expect(span.style.color).toBe(color)
+    expect(span).not.toHaveAttribute('title')
+    expect(screen.queryByTestId('annotation-label')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('candidate-quote')).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: '对白待确认' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /保存书签/ })).not.toBeInTheDocument()
+    expect(screen.getByText('あめ')).toHaveProperty('tagName', 'RT')
+    fireEvent.click(span)
+    fireEvent.click(screen.getByTestId('ndr-node'))
+    expect(onQuoteClick).not.toHaveBeenCalled()
+    expect(onNodeClick).not.toHaveBeenCalled()
+    expect(onBookmark).not.toHaveBeenCalled()
+    view.rerender(<DocumentRenderer {...props} />)
+    expect(screen.getByTestId('annotation-span').style.color).toBe(color)
+    expect(screen.getByTestId('annotation-span')).toHaveAttribute('title', 'S1：戴着红围巾的女同学')
+    expect(screen.getByTestId('annotation-label')).toHaveTextContent('〔S1〕')
+    expect(screen.getByTestId('candidate-quote')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /保存书签/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('annotation-span'))
+    expect(onQuoteClick).toHaveBeenCalledWith('q1')
+  })
+
   it('可见标注按范围着色，并把编号渲染成真实文本节点', () => {
     render(
       <DocumentRenderer
