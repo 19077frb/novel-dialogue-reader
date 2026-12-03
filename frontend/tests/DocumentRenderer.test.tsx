@@ -228,7 +228,7 @@ describe('DocumentRenderer 标注投影', () => {
     } as AnnotationItemOut
   }
 
-  it('纯净阅读保留人物配色与注音，移除交互和辅助标记，退出后恢复', () => {
+  it('阅读模式保留人物名称、配色与注音，退出后恢复对白操作', () => {
     act(() => updateGeneralSettings({ showReviewMarkers: true }))
     const onQuoteClick = vi.fn()
     const onNodeClick = vi.fn()
@@ -236,7 +236,7 @@ describe('DocumentRenderer 标注投影', () => {
     const props = {
       bookId: 'b1',
       nodes: [{ ...node, payload: { ruby: [{ start_cp: 101, end_cp: 102, base: '雨', rt: 'あめ' }] } }],
-      annotations: [annotation({})],
+      annotations: [annotation({ label: '阿禾' })],
       candidates: [{ quoteId: 'candidate', startCp: 106, endCp: 112 }],
       pendingReviewQuotes: [{ quote_id: 'q1', start_cp: 100, end_cp: 106 }],
       onQuoteClick, onNodeClick, onBookmark,
@@ -249,7 +249,7 @@ describe('DocumentRenderer 标注投影', () => {
     const span = screen.getByTestId('annotation-span')
     expect(span.style.color).toBe(color)
     expect(span).not.toHaveAttribute('title')
-    expect(screen.queryByTestId('annotation-label')).not.toBeInTheDocument()
+    expect(screen.getByTestId('annotation-label')).toHaveTextContent('〔阿禾〕')
     expect(screen.queryByTestId('candidate-quote')).not.toBeInTheDocument()
     expect(screen.queryByRole('img', { name: '对白待确认' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /保存书签/ })).not.toBeInTheDocument()
@@ -261,8 +261,8 @@ describe('DocumentRenderer 标注投影', () => {
     expect(onBookmark).not.toHaveBeenCalled()
     view.rerender(<DocumentRenderer {...props} />)
     expect(screen.getByTestId('annotation-span').style.color).toBe(color)
-    expect(screen.getByTestId('annotation-span')).toHaveAttribute('title', 'S1：戴着红围巾的女同学')
-    expect(screen.getByTestId('annotation-label')).toHaveTextContent('〔S1〕')
+    expect(screen.getByTestId('annotation-span')).toHaveAttribute('title', '阿禾：戴着红围巾的女同学')
+    expect(screen.getByTestId('annotation-label')).toHaveTextContent('〔阿禾〕')
     expect(screen.getByTestId('candidate-quote')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /保存书签/ })).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('annotation-span'))

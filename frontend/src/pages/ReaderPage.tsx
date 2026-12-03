@@ -406,7 +406,7 @@ export default function ReaderPage() {
 
   return (
     <div className="ndr-page ndr-reader" data-focus-mode={pureReading}>
-      {pureReading && <button type="button" className="ndr-reader-focus-exit" data-testid="reader-focus-exit" title="退出纯净阅读（Esc）" onClick={exitPureReading}>退出纯净阅读</button>}
+      {pureReading && <button type="button" className="ndr-reader-focus-exit" data-testid="reader-focus-exit" title="退出阅读模式（Esc）" onClick={exitPureReading}>退出阅读模式</button>}
       <header className="ndr-reader-header card ndr-page-header">
         <div>
           <h2>{book.data?.title ?? '载入中…'}</h2>
@@ -415,7 +415,6 @@ export default function ReaderPage() {
             {encodingLabel ? ` · ${encodingLabel}` : ''}
             {book.data ? ` · 最后读到：${book.data.last_read_chapter_title ?? activeChapter?.title ?? '尚未记录'}` : ''}
           </p>
-          <button type="button" data-testid="reader-focus-enter" onClick={() => { setSelectedQuote(null); setExportOpen(false); setNotice(null); setStreamCount(0); setVisibleChapterId(chapterId); changeMode(true) }}>纯净阅读</button>
         </div>
         <nav className="ndr-book-nav" aria-label="本书导航">
           <Link to={`/books/${bookId}/preview${chapterId ? `?chapterId=${encodeURIComponent(chapterId)}` : ''}`}>预览与处理</Link>
@@ -430,7 +429,9 @@ export default function ReaderPage() {
         </nav>
       </header>
 
-      <ReaderWorkspace chapterTitle={activeChapter?.title} navigation={
+      <ReaderWorkspace chapterTitle={activeChapter?.title} toolbarActions={
+        <button type="button" data-testid="reader-focus-enter" onClick={() => { setSelectedQuote(null); setExportOpen(false); setNotice(null); setStreamCount(0); setVisibleChapterId(chapterId); changeMode(true) }}>阅读模式</button>
+      } navigation={
         <aside className="card ndr-reader-sidebar">
           <div className="ndr-sidebar-tabs" role="tablist" aria-label="阅读导航" onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
