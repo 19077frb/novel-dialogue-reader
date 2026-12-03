@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, PointerEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { initialReaderTextWidth, MIN_READER_TEXT_WIDTH, useReaderLayoutStore } from '../stores/readerLayoutStore'
 
@@ -157,7 +157,10 @@ export function ReaderTextFrame({ children }: { children: ReactNode }) {
 
   return <div className="ndr-reader-text-canvas" data-testid="reader-text-canvas">
     <div className="ndr-reader-text-track" ref={track} data-testid="reader-text-track">
-      <div className="ndr-reader-text-frame" ref={frame} style={{ width: availableWidth > 0 ? `${effectiveWidth}px` : '100%' }}
+      <div className="ndr-reader-text-frame" ref={frame} style={{
+        width: availableWidth > 0 ? `${effectiveWidth}px` : '100%',
+        '--ndr-reader-frame-width': availableWidth > 0 ? `${effectiveWidth}px` : '100%',
+      } as CSSProperties}
         data-testid="reader-text-frame" data-resizing={activeSide !== null}>
         {(['left', 'right'] as const).map(side => <div key={side} role="separator" tabIndex={0}
           className={`ndr-reader-text-handle ndr-reader-text-handle-${side}`} data-active={activeSide === side}

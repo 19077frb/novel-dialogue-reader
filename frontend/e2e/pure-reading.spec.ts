@@ -34,7 +34,7 @@ for (const layout of [
   { name: 'dark', width: 1440, height: 900, colorScheme: 'dark' as const },
   { name: 'phone', width: 390, height: 844, colorScheme: 'light' as const },
 ]) {
-  test(`纯净阅读布局、退出位置与连续跨章：${layout.name}`, async ({ page, request }, info) => {
+  test(`阅读模式布局、退出位置与连续跨章：${layout.name}`, async ({ page, request }, info) => {
     const { id, chapters } = await importStory(request)
     await page.setViewportSize(layout)
     await page.emulateMedia({ colorScheme: layout.colorScheme })
@@ -42,8 +42,15 @@ for (const layout of [
     const content = page.locator('.ndr-reader-content')
     const rendered = page.getByTestId('document-renderer')
     await expect(rendered).toBeVisible()
+    const enter = page.getByRole('button', { name: '阅读模式', exact: true })
+    const navigationToggle = page.getByRole('button', { name: '隐藏阅读导航', exact: true })
+    const navigationBounds = (await navigationToggle.boundingBox())!
+    const enterBounds = (await enter.boundingBox())!
+    expect(enterBounds.x).toBeGreaterThanOrEqual(navigationBounds.x + navigationBounds.width)
+    expect(Math.abs(enterBounds.y - navigationBounds.y)).toBeLessThanOrEqual(1)
+    expect(await enter.evaluate(el => el.previousElementSibling?.textContent)).toBe('隐藏阅读导航')
     await rendered.evaluate(el => el.setAttribute('data-retained', 'yes'))
-    await page.getByTestId('reader-focus-enter').click()
+    await enter.click()
     await expect(page.getByRole('navigation', { name: '主导航' })).toBeHidden()
     await expect(page.getByRole('navigation', { name: '本书导航' })).toBeHidden()
     await expect(page.getByTestId('toggle-candidates')).toBeHidden()
@@ -53,6 +60,18 @@ for (const layout of [
     await expect(page.getByTestId('quote-detail-drawer')).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+    const scrollBounds = (await content.boundingBox())!
+    expect(scrollBounds.x).toBe(0)
+    expect(scrollBounds.x + scrollBounds.width).toBe(layout.width)
+    await expect(page.getByRole('button', { name: '退出阅读模式', exact: true })).toBeVisible()
+    const beforeWheel = await content.evaluate(el => el.scrollTop)
+    await page.mouse.move(12, layout.height / 2)
+    await page.mouse.wheel(0, 120)
+    await expect.poll(() => content.evaluate(el => el.scrollTop)).toBeGreaterThan(beforeWheel)
+    const afterLeftWheel = await content.evaluate(el => el.scrollTop)
+    await page.mouse.move(layout.width - 24, layout.height / 2)
+    await page.mouse.wheel(0, 120)
+    await expect.poll(() => content.evaluate(el => el.scrollTop)).toBeGreaterThan(afterLeftWheel)
     await content.evaluate(el => { el.scrollTop = 1350 })
     const position = await visiblePosition(page)
     await page.screenshot({ path: info.outputPath('pure-reading.png') })
@@ -100,7 +119,7 @@ for (const layout of [
   })
 }
 
-test('纯净阅读先读取长章全部分页，失败后重试再续章', async ({ page, request }) => {
+test('阅读模式先读取长章全部分页，失败后重试再续章', async ({ page, request }) => {
   const { id, chapters } = await importStory(request, 530)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`/books/${id}/read?chapterId=${chapters[0].id}`)

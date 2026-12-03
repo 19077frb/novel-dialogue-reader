@@ -27,7 +27,7 @@ export function ContinuousReaderChapter({ bookId, versionId, chapter, readingMod
     initialPageParam: null as string | null,
     queryFn: async ({ signal, pageParam }) => {
       const result = await fetchContent(bookId, { chapterId: chapter.id, cursor: pageParam, limit: 500 }, signal)
-      if (result.book_version_id !== versionId) throw new Error('原文版本已改变，请退出纯净阅读后重新打开。')
+      if (result.book_version_id !== versionId) throw new Error('原文版本已改变，请退出阅读模式后重新打开。')
       return result
     },
     getNextPageParam: page => page.next_cursor ?? undefined,

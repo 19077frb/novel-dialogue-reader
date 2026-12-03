@@ -70,7 +70,23 @@
 .ndr-reader[data-focus-mode="true"] .ndr-chapter-navigation { display: none; }
 .ndr-reader[data-focus-mode="true"] .ndr-reader-document-panel { flex: 1 !important; }
 .ndr-reader[data-focus-mode="true"] .ndr-reader-main { margin-top: 0; padding-block: 0; border: 0; box-shadow: var(--ndr-shadow-none); background: var(--ndr-bg); }
-.ndr-reader[data-focus-mode="true"] .ndr-reader-content { height: calc(100dvh - 68px); max-height: calc(100dvh - 68px); overflow-y: auto; overscroll-behavior-y: contain; }
+.ndr-reader[data-focus-mode="true"] .ndr-reader-content {
+  position: fixed;
+  inset: 56px 0 12px;
+  height: auto;
+  max-height: none;
+  padding-inline: max(20px, calc((100% - var(--ndr-reader-frame-width)) / 2 + 20px));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ndr-border) transparent;
+}
+.ndr-reader[data-focus-mode="true"] .ndr-reader-content:hover { scrollbar-color: var(--ndr-muted) transparent; }
+@media (max-width: 900px) {
+  .ndr-reader[data-focus-mode="true"] .ndr-reader-content {
+    padding-inline: max(18px, calc((100% - var(--ndr-reader-frame-width)) / 2 + 18px));
+  }
+}
 .ndr-reader[data-focus-mode="true"] .ndr-document { padding-bottom: 16px; }
 .ndr-reader-focus-exit { position: fixed; top: 16px; right: 20px; z-index: 10; font-size: .75rem; padding: 6px 10px; min-height: 32px; color: var(--ndr-muted); background: var(--ndr-bg); opacity: .75; }
 .ndr-reader-focus-exit:is(:hover, :focus-visible) { opacity: 1; }

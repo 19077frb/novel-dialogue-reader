@@ -8,10 +8,11 @@ import { ReaderTextFrame } from './ReaderTextFrame'
 import '../styles/reader-layout.css'
 
 /** Keep both panels mounted across resizing, hiding, and viewport changes. */
-export function ReaderWorkspace({ navigation, children, chapterTitle }: {
+export function ReaderWorkspace({ navigation, children, chapterTitle, toolbarActions }: {
   navigation: ReactNode
   children: ReactNode
   chapterTitle?: string | null
+  toolbarActions?: ReactNode
 }) {
   const sidebarOpen = useReaderLayoutStore(state => state.sidebarOpen)
   const sidebarSize = useReaderLayoutStore(state => state.sidebarSize)
@@ -25,6 +26,7 @@ export function ReaderWorkspace({ navigation, children, chapterTitle }: {
         {sidebarOpen ? <PanelLeftClose size={16} aria-hidden="true" /> : <PanelLeftOpen size={16} aria-hidden="true" />}
         {sidebarOpen ? '隐藏阅读导航' : '显示阅读导航'}
       </button>
+      {toolbarActions}
       <span className="hint ndr-reader-current-chapter">{chapterTitle ?? '阅读正文'}</span>
       <span className="hint ndr-reader-resize-hint">拖动正文两侧调宽，双击铺满</span>
     </div>
