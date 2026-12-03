@@ -184,7 +184,10 @@ export default function TaskQueuePage() {
   }, [admissions])
   const [history, setHistory] = useState(false)
   const [selected, setSelected] = useState<SelectedTask | null>(() => searchParams.get('jobId') ? { jobId: searchParams.get('jobId')! } : null)
-  useEffect(() => { if (searchParams.get('jobId')) setSelected({ jobId: searchParams.get('jobId')! }) }, [searchParams])
+  useEffect(() => {
+    const jobId = searchParams.get('jobId')
+    if (jobId) setSelected(previous => previous && 'jobId' in previous && previous.jobId === jobId ? previous : { jobId })
+  }, [searchParams])
   const [detailRequest, setDetailRequest] = useState(0)
   const detailRef = useRef<HTMLElement | null>(null)
   useEffect(() => {

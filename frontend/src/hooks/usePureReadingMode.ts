@@ -6,6 +6,7 @@ export function usePureReadingMode(containerRef: RefObject<HTMLElement>) {
   const anchor = useRef<{ node: HTMLElement; offset: number; cp: string | undefined } | null>(null)
   const frame = useRef<number | null>(null)
   const observerRef = useRef<MutationObserver | null>(null)
+  const focusRequested = useRef(false)
   const cancelRestore = useCallback(() => {
     anchor.current = null
     observerRef.current?.disconnect()
@@ -14,6 +15,7 @@ export function usePureReadingMode(containerRef: RefObject<HTMLElement>) {
     if (containerRef.current) delete containerRef.current.dataset.layoutAdjusting
   }, [containerRef])
   const changeMode = useCallback((next: boolean) => {
+    focusRequested.current = true
     cancelRestore()
     const container = containerRef.current
     if (container) {
@@ -44,7 +46,10 @@ export function usePureReadingMode(containerRef: RefObject<HTMLElement>) {
         delete containerRef.current.dataset.layoutAdjusting
         containerRef.current.dispatchEvent(new Event('reader-layout-ready'))
       }
-      document.querySelector<HTMLButtonElement>(pureReading ? '[data-testid="reader-focus-exit"]' : '[data-testid="reader-focus-enter"]')?.focus({ preventScroll: true })
+      if (focusRequested.current) {
+        focusRequested.current = false
+        document.querySelector<HTMLButtonElement>(pureReading ? '[data-testid="reader-focus-exit"]' : '[data-testid="reader-focus-enter"]')?.focus({ preventScroll: true })
+      }
     }
     if (!anchor.current) { finish(); return }
     // Exiting from an appended chapter may need several asynchronous content pages.

@@ -123,6 +123,57 @@ function quotesFor(chapterId: string) {
 }
 
 describe('ReaderPage', () => {
+  it.each(['auto', 'scroll', 'visible'])('自动续读仅恢复正文独立滚动容器，进入时不抢焦点（overflow %s）', async overflowY => {
+    vi.mocked(booksApi.fetchBook).mockResolvedValue({ ...BOOK, read_position_cp: 25 })
+    const originalStyle = window.getComputedStyle
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+      const result = originalStyle(element)
+      if (element.classList.contains('ndr-reader-content')) result.overflowY = overflowY
+      return result
+    })
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this.hasAttribute('data-paragraph-start') ? 400 : 100, bottom: 500 } as DOMRect
+    })
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    const scroll = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    try {
+      renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read')
+      await screen.findByText(/第二章的正文/)
+      const container = document.querySelector<HTMLElement>('.ndr-reader-content')!
+      expect(container.scrollTop).toBe(overflowY === 'visible' ? 0 : 300)
+      expect(scroll).not.toHaveBeenCalled()
+      expect(screen.getByTestId('reader-focus-enter')).not.toHaveFocus()
+    } finally {
+      style.mockRestore()
+      rect.mockRestore()
+      if (descriptor) Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
+  it.each(['auto', 'visible'])('显式正文位置仍定位目标段落并带入视口（overflow %s）', async overflowY => {
+    const originalStyle = window.getComputedStyle
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+      const result = originalStyle(element)
+      if (element.classList.contains('ndr-reader-content')) result.overflowY = overflowY
+      return result
+    })
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    const scroll = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    try {
+      renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c2&positionCp=25')
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1))
+      expect((scroll.mock.contexts[0] as HTMLElement).dataset.paragraphStart).toBe('21')
+      expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    } finally {
+      style.mockRestore()
+      if (descriptor) Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
   function longChapterQuotes() {
     const items = Array.from({ length: 501 }, (_, i) => ({
       ...quotesFor('c1').items[0], quote_id: `long-${i}`, start_cp: i * 3, end_cp: i * 3 + 3,

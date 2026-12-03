@@ -124,7 +124,7 @@ export default function SettingsPage() {
         <label className="ndr-field">正文行距<input title="范围1.5至2.6，保存后应用于正文与处理页预览的行距。" type="number" min={1.5} max={2.6} step={0.05} value={settings.lineHeight} onChange={e => update({ lineHeight: Number(e.target.value) })} /></label>
       </div>
       <div className="ndr-settings-options">
-        <label><input type="checkbox" title="重新打开书籍时回到上次阅读位置。关闭后从开头阅读，最后位置仍持续保存。" checked={settings.resumeReading} onChange={e => update({ resumeReading: e.target.checked })} />重新打开时自动续读</label>
+        <label><input type="checkbox" title="打开上次阅读的章节，宽屏正文恢复到已读段落，窄屏从页头展开。关闭后从全书开头阅读，阅读位置仍持续保存。" checked={settings.resumeReading} onChange={e => update({ resumeReading: e.target.checked })} />重新打开时自动续读</label>
         <label><input type="checkbox" title="下次进入阅读页时显示检测到的引语范围；阅读中可临时调整。" checked={settings.showCandidates} onChange={e => update({ showCandidates: e.target.checked })} />阅读页默认显示候选引语</label>
         <label><input type="checkbox" title="下次进入阅读页时显示已确认的人物颜色与编号；阅读中可临时调整。" checked={settings.showAnnotations} onChange={e => update({ showAnnotations: e.target.checked })} />阅读页默认显示人物标注</label>
         <label><input type="checkbox" title="在阅读与处理页预览中标记待确认的对白，保存后生效。" checked={settings.showReviewMarkers} onChange={e => update({ showReviewMarkers: e.target.checked })} />显示待确认对白标记</label>
