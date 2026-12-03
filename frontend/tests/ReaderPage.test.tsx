@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useQueryClient } from '@tanstack/react-query'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as annotationsApi from '../src/api/annotations'
 import * as booksApi from '../src/api/books'
@@ -123,6 +123,58 @@ function quotesFor(chapterId: string) {
 }
 
 describe('ReaderPage', () => {
+  afterEach(() => vi.restoreAllMocks())
+  it.each(['auto', 'scroll', 'visible'])('自动续读仅恢复正文独立滚动容器，进入时不抢焦点（overflow %s）', async overflowY => {
+    vi.mocked(booksApi.fetchBook).mockResolvedValue({ ...BOOK, read_position_cp: 25 })
+    const originalStyle = window.getComputedStyle
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+      const result = originalStyle(element)
+      if (element.classList.contains('ndr-reader-content')) result.overflowY = overflowY
+      return result
+    })
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this.hasAttribute('data-paragraph-start') ? 400 : 100, bottom: 500 } as DOMRect
+    })
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    const scroll = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    try {
+      renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read')
+      await screen.findByText(/第二章的正文/)
+      const container = document.querySelector<HTMLElement>('.ndr-reader-content')!
+      expect(container.scrollTop).toBe(overflowY === 'visible' ? 0 : 300)
+      expect(scroll).not.toHaveBeenCalled()
+      expect(screen.getByTestId('reader-focus-enter')).not.toHaveFocus()
+    } finally {
+      style.mockRestore()
+      rect.mockRestore()
+      if (descriptor) Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
+  it.each(['auto', 'visible'])('显式正文位置仍定位目标段落并带入视口（overflow %s）', async overflowY => {
+    const originalStyle = window.getComputedStyle
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(element => {
+      const result = originalStyle(element)
+      if (element.classList.contains('ndr-reader-content')) result.overflowY = overflowY
+      return result
+    })
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    const scroll = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    try {
+      renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=c2&positionCp=25')
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1))
+      expect((scroll.mock.contexts[0] as HTMLElement).dataset.paragraphStart).toBe('21')
+      expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    } finally {
+      style.mockRestore()
+      if (descriptor) Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
   function longChapterQuotes() {
     const items = Array.from({ length: 501 }, (_, i) => ({
       ...quotesFor('c1').items[0], quote_id: `long-${i}`, start_cp: i * 3, end_cp: i * 3 + 3,
@@ -415,7 +467,8 @@ describe('ReaderPage', () => {
     section.style.overflowY = 'auto'
     delete section.dataset.layoutAdjusting
     section.scrollTop = 500
-    fireEvent.scroll(section)
+    // Layout-driven prefetch is distinct from a user's scroll, which saves progress.
+    fireEvent(section, new Event('reader-layout-ready'))
     await screen.findByText('本章最后一段')
     await screen.findByText(/第二章的正文/)
     expect(screen.getAllByTestId('ndr-node')).toHaveLength(502)
@@ -423,6 +476,7 @@ describe('ReaderPage', () => {
     expect(section.scrollTop).toBe(500)
     expect(vi.mocked(booksApi.fetchContent).mock.calls.map(call => [call[1]?.chapterId, call[1]?.cursor]))
       .toEqual([['c1', null], ['c1', 'tail-page'], ['c2', null]])
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)) })
     expect(booksApi.saveReadingProgress).not.toHaveBeenCalled()
     expect(annotationsApi.fetchAnnotations).toHaveBeenCalledWith('b1', expect.objectContaining({ startCp: 0, endCp: 20, visibleHorizonCp: 20 }), expect.anything())
     expect(annotationsApi.fetchAnnotations).toHaveBeenCalledWith('b1', expect.objectContaining({ startCp: 21, endCp: 60, visibleHorizonCp: 60 }), expect.anything())
@@ -465,9 +519,10 @@ describe('ReaderPage', () => {
     // The first chapter remains at the viewport top; the next short chapter is already near the bottom.
     await userEvent.click(screen.getByTestId('reader-focus-enter'))
     delete section.dataset.layoutAdjusting
-    fireEvent.scroll(section)
+    fireEvent(section, new Event('reader-layout-ready'))
     await screen.findByText('第三章短正文')
     expect(screen.getAllByTestId('continuous-chapter').map(chapter => chapter.dataset.chapterId)).toEqual(['c2', 'c3'])
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)) })
     expect(booksApi.saveReadingProgress).not.toHaveBeenCalled()
   })
 

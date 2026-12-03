@@ -72,6 +72,7 @@ export default function ReaderPage() {
   const requestedChapterId = searchParams.get('chapterId')
   const requestedPosition = searchParams.get('positionCp')
   const [resumeCp, setResumeCp] = useState<number | null>(null)
+  const [resumeExplicit, setResumeExplicit] = useState(false)
   const [resumeRequestKey, setResumeRequestKey] = useState<string | null>(null)
   const restoredRef = useRef<string | null>(null)
   const chapterNavigationRequest = useRef(0)
@@ -169,6 +170,7 @@ export default function ReaderPage() {
     setChapterId(match ? match.id : null)
     const target = requestedPosition !== null ? Number(requestedPosition) : requestedChapterId ? null : position
     setResumeCp(match && target !== null && Number.isInteger(target) && target >= match.start_cp && target < match.end_cp ? target : null)
+    setResumeExplicit(requestedPosition !== null)
     setResumeRequestKey(key)
     restoredRef.current = null
   }, [bookId, requestedChapterId, requestedPosition, location.key, book.data, chapters.data])
@@ -213,11 +215,21 @@ export default function ReaderPage() {
       .find(item => Number(item.dataset.paragraphStart) <= resumeCp && Number(item.dataset.paragraphEnd) > resumeCp)
     const target = paragraph ?? Array.from(documentRef.current?.querySelectorAll<HTMLElement>('[data-node-id]') ?? [])
       .find(node => Number(node.dataset.endCp) > resumeCp && Number(node.dataset.startCp) <= resumeCp)
-    if (target) { restoredRef.current = key; target.scrollIntoView?.({ block: 'start' }) }
+    if (target && documentRef.current) {
+      restoredRef.current = key
+      const container = documentRef.current
+      if (resumeExplicit) {
+        // A bookmark or directory target is an explicit request to reveal that text.
+        target.scrollIntoView?.({ block: 'start' })
+      } else if (['auto', 'scroll'].includes(getComputedStyle(container).overflowY)) {
+        // Restore text inside its own viewport, keeping the page header in place.
+        container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - container.clientTop
+      }
+    }
     else if (content.data?.chapter_id === chapterId && content.data.next_cursor && !content.isFetching) {
       setCursor(content.data.next_cursor)
     }
-  }, [nodes, chapterId, resumeCp, resumeRequestKey, content.data, content.isFetching])
+  }, [nodes, chapterId, resumeCp, resumeRequestKey, resumeExplicit, content.data, content.isFetching])
 
   // 初读 horizon：本章末端。
   // 后文才出现的证据不会提前着色，也不会提前把两个声音合成同一个颜色。
@@ -318,6 +330,7 @@ export default function ReaderPage() {
       setCursor(null)
       setChapterId(chapter.id)
       setResumeCp(position)
+      setResumeExplicit(true)
       setResumeRequestKey(`chapter-navigation:${++chapterNavigationRequest.current}`)
       restoredRef.current = null
       setNotice(null)

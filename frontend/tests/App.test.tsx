@@ -1,5 +1,5 @@
 import { screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as books from '../src/api/books'
 import * as client from '../src/api/client'
@@ -39,7 +39,9 @@ const mockedHealth = vi.mocked(client.fetchHealth)
 const mockedBooks = vi.mocked(books.fetchBooks)
 
 describe('App', () => {
+  afterEach(() => vi.restoreAllMocks())
   beforeEach(() => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     mockedHealth.mockReset()
     mockedBooks.mockReset()
   })

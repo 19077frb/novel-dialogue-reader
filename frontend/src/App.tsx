@@ -18,6 +18,7 @@ import { useGeneralSettings } from './settings/preferences'
 import { stopAutomaticProcessing } from './processing/autoProcessing'
 import { AppShell } from './components/AppShell'
 import { SavedTaskRecovery } from './components/SavedTaskRecovery'
+import { usePageEntryScroll } from './hooks/usePageEntryScroll'
 
 /** 后端连接状态：显示真实 /api/health 结果（不调用模型）。 */
 export function HealthBadge() {
@@ -53,6 +54,7 @@ export function HealthBadge() {
 }
 
 export default function App() {
+  usePageEntryScroll()
   const [settings] = useGeneralSettings()
   useEffect(() => { if (!settings.autoProcessing) stopAutomaticProcessing() }, [settings.autoProcessing])
   useEffect(() => {

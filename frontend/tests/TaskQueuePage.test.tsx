@@ -20,6 +20,26 @@ vi.mock('../src/components/JobPanel', async (importOriginal) => ({
 }))
 beforeEach(() => { localStorage.clear(); vi.clearAllMocks() })
 
+it('仅显式 jobId 入口自动打开详情且只定位一次，普通进入保留页头', async () => {
+  vi.mocked(fetchTaskQueue).mockResolvedValue({ items: [], next_cursor: null })
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  const scroll = vi.fn()
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+  try {
+    const ordinary = renderWithProviders(<TaskQueuePage />, '/tasks')
+    await waitFor(() => expect(fetchTaskQueue).toHaveBeenCalled())
+    expect(scroll).not.toHaveBeenCalled()
+    ordinary.unmount()
+    renderWithProviders(<TaskQueuePage />, '/tasks?jobId=linked-job')
+    expect(screen.getByText('详情 linked-job')).toBeVisible()
+    expect(scroll).toHaveBeenCalledTimes(1)
+    expect(scroll.mock.contexts[0]).toHaveFocus()
+  } finally {
+    if (descriptor) Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
+    else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  }
+})
+
 it.each([true, false])('keeps current batch retry reachable in the queue with an admission record (%s)', async hasAdmission => {
   vi.mocked(fetchTaskQueue).mockResolvedValue({ items: [], next_cursor: null })
   const retry = vi.spyOn(batch, 'BatchRetryControls').mockImplementation(({ expectedRangeId }) => <button>重试 {expectedRangeId}</button>)

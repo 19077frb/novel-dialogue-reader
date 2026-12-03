@@ -128,7 +128,7 @@ export default function PreviewPage() {
     if (!detailRequest) return
     taskDetailRef.current?.scrollIntoView?.({ block: 'start', behavior: 'auto' })
     taskDetailRef.current?.focus({ preventScroll: true })
-  }, [detailRequest, jobId])
+  }, [detailRequest])
   const [currentJob, setCurrentJob] = useState<JobDetailOut | null>(null)
   const [singleTasks, setSingleTasks] = useState<SingleWindowTask[]>([])
   const singlePagination = useListPagination(singleTasks.length, 20, `${bookId}:${singleTasks[0]?.windowId ?? ''}`)

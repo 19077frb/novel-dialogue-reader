@@ -96,10 +96,10 @@ export function ExportDialog({
     const previous = document.activeElement as HTMLElement | null
     const dialog = dialogRef.current
     dialog?.showModal()
-    dialog?.focus()
+    dialog?.focus({ preventScroll: true })
     return () => {
       dialog?.close()
-      if (previous?.isConnected) previous.focus()
+      if (previous?.isConnected) previous.focus({ preventScroll: true })
     }
   }, [open])
 
