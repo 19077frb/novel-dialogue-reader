@@ -123,6 +123,16 @@ test.describe('证据时点与定位回归', () => {
     await expect(spans.nth(1)).toHaveText('〔确定性测试说话人〕「第二句。」')
     // 原文完整（emoji 与扩展汉字都在，没有被截断）
     await expect(page.getByTestId('document-renderer')).toContainText('「😀𠮷！」她笑了。')
+    const names = await page.getByTestId('annotation-label').allTextContents()
+    const color = await spans.first().evaluate(el => getComputedStyle(el).color)
+    await page.getByRole('button', { name: '阅读模式', exact: true }).click()
+    await expect(page.getByTestId('annotation-label')).toHaveText(names)
+    await expect(spans.first()).toHaveText('〔确定性测试说话人〕「😀𠮷！」')
+    expect(await spans.first().evaluate(el => getComputedStyle(el).color)).toBe(color)
+    await spans.first().click()
+    await expect(page.getByTestId('quote-detail-drawer')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('annotation-label')).toHaveText(names)
   })
 
   test('：EPUB 的 ruby 注音不进正文，引语着色位置正确', async ({ page }) => {

@@ -158,7 +158,7 @@ function renderAnnotatedText(
     }
     const color = annotationColor(annotation)
     const label = annotation.label
-    const showLabel = !pureReading && Boolean(label) && slice.start === annotation.start_cp
+    const showLabel = Boolean(label) && slice.start === annotation.start_cp
     parts.push(
       <span
         key={`${annotation.quote_id}-${slice.start}`}
