@@ -142,7 +142,7 @@ describe('ReaderPage', () => {
       renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read')
       await screen.findByText(/第二章的正文/)
       const container = document.querySelector<HTMLElement>('.ndr-reader-content')!
-      expect(container.scrollTop).toBe(overflowY === 'visible' ? 0 : 300)
+      await waitFor(() => expect(container.scrollTop).toBe(overflowY === 'visible' ? 0 : 300))
       expect(scroll).not.toHaveBeenCalled()
       expect(screen.getByTestId('reader-focus-enter')).not.toHaveFocus()
     } finally {

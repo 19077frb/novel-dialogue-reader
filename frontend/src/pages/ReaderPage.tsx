@@ -4,6 +4,7 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Bookmark, List, Download } from 'lucide-react'
 
 import { ReaderWorkspace } from '../components/ReaderWorkspace'
+import { BookNavigation } from '../components/BookNavigation'
 import { ContinuousReaderChapter } from '../components/ContinuousReaderChapter'
 import { useReaderLayoutStore } from '../stores/readerLayoutStore'
 
@@ -420,17 +421,12 @@ export default function ReaderPage() {
             {book.data ? ` · 最后读到：${book.data.last_read_chapter_title ?? activeChapter?.title ?? '尚未记录'}` : ''}
           </p>
         </div>
-        <nav className="ndr-book-nav" aria-label="本书导航">
-          <Link to={`/books/${bookId}/preview${chapterId ? `?chapterId=${encodeURIComponent(chapterId)}` : ''}`}>预览与处理</Link>
-          <Link to={`/books/${bookId}/characters${chapterId ? `?chapterId=${encodeURIComponent(chapterId)}` : ''}`}>全书人物</Link>
-          <Link to={`/books/${bookId}/review`} data-testid="reader-review-link">
-            待确认 {pending.data?.counts.targets_by_status?.PENDING ?? 0} 项
-          </Link>
+        <BookNavigation bookId={bookId} currentPage="read" chapterId={chapterId}
+          pendingCount={pending.data?.counts.targets_by_status?.PENDING ?? 0}>
           <button type="button" onClick={() => setExportOpen(true)} data-testid="open-export">
             <Download size={15} aria-hidden="true" /> 导出
           </button>
-          <Link to="/library">返回书架</Link>
-        </nav>
+        </BookNavigation>
       </header>
 
       <ReaderWorkspace chapterTitle={activeChapter?.title} toolbarActions={

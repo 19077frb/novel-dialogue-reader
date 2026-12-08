@@ -633,6 +633,26 @@ def job_windows(session: Session, job_id: str) -> list[JobWindow]:
     )
 
 
+def _add_reported_usage(raw: str, totals: dict[str, int]) -> None:
+    try:
+        usage = json.loads(raw)
+    except json.JSONDecodeError:
+        totals["unknown_runs"] += 1
+        return
+    if usage.get("unknown") or all(
+        usage.get(key) is None for key in ("input_tokens", "output_tokens", "total_tokens")
+    ):
+        totals["unknown_runs"] += 1
+        return
+    totals["input_tokens"] += int(usage.get("input_tokens") or 0)
+    totals["output_tokens"] += int(usage.get("output_tokens") or 0)
+    totals["total_tokens"] += int(
+        usage.get("total_tokens")
+        if usage.get("total_tokens") is not None
+        else (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+    )
+
+
 def usage_summary(session: Session, book_id: str) -> dict[str, Any]:
     """按任务/状态/模型汇总用量；未知用量单独计数（不按 0 计）。"""
 
@@ -648,8 +668,7 @@ def usage_summary(session: Session, book_id: str) -> dict[str, Any]:
             .where(Job.book_id == book_id)
         )
     )
-    input_tokens = output_tokens = total_tokens = 0
-    unknown_runs = 0
+    totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "unknown_runs": 0}
     by_state: dict[str, int] = {}
     by_model: dict[str, int] = {}
     for run in rows:
@@ -666,32 +685,16 @@ def usage_summary(session: Session, book_id: str) -> dict[str, Any]:
         if model:
             by_model[model] = by_model.get(model, 0) + 1
         if not run.usage_json:
-            unknown_runs += 1
+            totals["unknown_runs"] += 1
             continue
-        try:
-            usage = json.loads(run.usage_json)
-        except json.JSONDecodeError:
-            unknown_runs += 1
-            continue
-        if usage.get("unknown") or all(
-            usage.get(key) is None for key in ("input_tokens", "output_tokens", "total_tokens")
-        ):
-            unknown_runs += 1
-            continue
-        input_tokens += int(usage.get("input_tokens") or 0)
-        output_tokens += int(usage.get("output_tokens") or 0)
-        total_tokens += int(
-            usage.get("total_tokens")
-            if usage.get("total_tokens") is not None
-            else (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
-        )
+        _add_reported_usage(run.usage_json, totals)
     return {
         "book_id": book_id,
         "runs": len(rows),
-        "unknown_usage_runs": unknown_runs,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
+        "unknown_usage_runs": totals["unknown_runs"],
+        "input_tokens": totals["input_tokens"],
+        "output_tokens": totals["output_tokens"],
+        "total_tokens": totals["total_tokens"],
         "by_state": by_state,
         "by_model": by_model,
     }
@@ -711,8 +714,7 @@ def spent_tokens(session: Session, job_id: str) -> dict[str, int]:
 
 
 def _spent_tokens(rows) -> dict[str, int]:  # noqa: ANN001
-    input_tokens = output_tokens = total_tokens = 0
-    unknown_runs = 0
+    totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "unknown_runs": 0}
     for run in rows:
         if not run.usage_json:
             # INVALID_MODEL_OUTPUT 表示提供方通常已经生成过内容；缺 usage 不能按零费用处理。
@@ -723,31 +725,10 @@ def _spent_tokens(rows) -> dict[str, int]:  # noqa: ANN001
                     "INVALID_MODEL_OUTPUT", "LOCAL_FINALIZATION_FAILED", "PROVIDER_UNAVAILABLE",
                 }
             ):
-                unknown_runs += 1
+                totals["unknown_runs"] += 1
             continue
-        try:
-            usage = json.loads(run.usage_json)
-        except json.JSONDecodeError:
-            unknown_runs += 1
-            continue
-        if usage.get("unknown") or all(
-            usage.get(key) is None for key in ("input_tokens", "output_tokens", "total_tokens")
-        ):
-            unknown_runs += 1
-            continue
-        input_tokens += int(usage.get("input_tokens") or 0)
-        output_tokens += int(usage.get("output_tokens") or 0)
-        total_tokens += int(
-            usage.get("total_tokens")
-            if usage.get("total_tokens") is not None
-            else (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
-        )
-    return {
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens,
-        "unknown_runs": unknown_runs,
-    }
+        _add_reported_usage(run.usage_json, totals)
+    return totals
 
 
 def profile_for_job(session: Session, job: Job) -> ModelProfile | None:

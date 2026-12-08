@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 
 import { editBookCharacter, fetchCharacterDirectory, mergeBookCharacter, setCharacterColor } from '../api/characters'
 import { useBook, useBookChapters } from '../hooks/useBookQueries'
+import { BookNavigation } from '../components/BookNavigation'
 import type { CharacterDirectoryOut } from '../api/types'
 import { useBatchProgress } from '../components/BatchProcessor'
 import { CharacterAutoMerge } from '../components/CharacterAutoMerge'
@@ -187,7 +188,6 @@ export default function CharactersPage() {
   const { bookId = '' } = useParams<{ bookId: string }>()
   const [searchParams] = useSearchParams()
   const chapterId = searchParams.get('chapterId')
-  const chapterQuery = chapterId ? `?chapterId=${encodeURIComponent(chapterId)}` : ''
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
   const [drafts, setDrafts] = useState<Record<string, CharacterDraft>>({})
@@ -236,12 +236,7 @@ export default function CharactersPage() {
         <h2>全书人物{book.data?.title ? `：${book.data.title}` : ''}</h2>
         <p className="hint">汇总当前书籍版本已识别的人物，可能包含后文剧透。</p>
       </div>
-      <nav className="ndr-book-nav" aria-label="本书导航">
-        <Link to={`/books/${bookId}/read${chapterQuery}`}>去阅读</Link>
-        <Link to={`/books/${bookId}/preview${chapterQuery}`}>预览与处理</Link>
-        <Link to={`/books/${bookId}/review`}>待确认队列</Link>
-        <Link to="/library">返回书架</Link>
-      </nav>
+      <BookNavigation bookId={bookId} currentPage="characters" chapterId={chapterId} />
     </header>
     {initialReadingEnabled && <section className="card">
       <label className="ndr-field">本次人物修改从哪一章起可见（初读·试验）
