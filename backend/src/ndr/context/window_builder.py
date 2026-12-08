@@ -26,7 +26,6 @@ from .budget import (
     BudgetItemKind,
     BudgetPolicy,
     TokenEstimator,
-    estimate_tokens,
     policy_version_for,
 )
 from .source_selection import (
@@ -388,9 +387,3 @@ def plan_windows(
 
 def missing_warnings(missing: Sequence[str]) -> list[str]:
     return [f"unknown_target:{quote_id}" for quote_id in missing]
-
-
-def estimate_window_text(inputs: WindowInputs, window: ProcessingWindow) -> int:
-    """窗口正文的 token 估算（与账本同一口径，供测试与 UI 复核）。"""
-
-    return sum(estimate_tokens(fragment.text, inputs.estimator) for fragment in window.fragments)

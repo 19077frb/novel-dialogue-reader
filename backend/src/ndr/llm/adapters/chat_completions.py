@@ -30,21 +30,6 @@ from ..prompts.connection import CONNECTION_PROMPT_VERSION, build_connection_mes
 from ..receipt import ProviderResult
 from ..validation import load_json_object, parse_output
 
-
-def _is_cjk_like(char: str) -> bool:
-    """CJK 文字、假名、谚文、CJK 标点与全角字符：中文文本里大约 1 字 ≈ 1 token。"""
-
-    code = ord(char)
-    return (
-        0x3400 <= code <= 0x9FFF
-        or 0x3040 <= code <= 0x30FF
-        or 0x3000 <= code <= 0x303F
-        or 0xAC00 <= code <= 0xD7AF
-        or 0xFF00 <= code <= 0xFFEF
-        or 0x20000 <= code <= 0x2FA1F
-    )
-
-
 DEFAULT_TIMEOUT_SECONDS = 30.0
 # 连接测试要把「原样回显的小 JSON」装下：64 会让部分模型（尤其带缩进或代码块时）被截断成坏 JSON。
 CONNECTION_TEST_MAX_TOKENS = 256

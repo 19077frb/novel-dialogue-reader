@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 
 import { editBookCharacter, fetchCharacterDirectory, mergeBookCharacter, setCharacterColor } from '../api/characters'
-import { fetchBook, fetchChapters, queryKeys } from '../api/books'
+import { useBook, useBookChapters } from '../hooks/useBookQueries'
 import type { CharacterDirectoryOut } from '../api/types'
 import { useBatchProgress } from '../components/BatchProcessor'
 import { CharacterAutoMerge } from '../components/CharacterAutoMerge'
@@ -199,18 +199,13 @@ export default function CharactersPage() {
   const [message, setMessage] = useState('')
   const batchProgress = useBatchProgress(bookId)
   const [autoMergeBusy, setAutoMergeBusy] = useState(false)
-  const book = useQuery({
-    queryKey: queryKeys.book(bookId),
-    queryFn: ({ signal }) => fetchBook(bookId, signal),
-    enabled: Boolean(bookId),
-  })
+  const book = useBook(bookId)
   const directory = useQuery({
     queryKey: ['character-directory', bookId],
     queryFn: ({ signal }) => fetchCharacterDirectory(bookId, signal),
     enabled: Boolean(bookId),
   })
-  const chapters = useQuery({ queryKey: queryKeys.chapters(bookId),
-    queryFn: ({ signal }) => fetchChapters(bookId, signal), enabled: Boolean(bookId) && initialReadingEnabled })
+  const chapters = useBookChapters(bookId, initialReadingEnabled)
   const saved = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['character-directory', bookId] }),

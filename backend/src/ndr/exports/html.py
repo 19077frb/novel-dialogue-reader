@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Mapping
 
-from ..domain.enums import ContentNodeType, ExportStylePreset
+from ..domain.enums import ContentNodeType
 from .render import RenderedBlock, RenderedBook, escape, export_css
 
 
@@ -113,11 +113,3 @@ def render_html(
         body.extend(render_block(block, images=images) for block in chapter.blocks)
     body.extend(["</body>", "</html>", ""])
     return "\n".join(body)
-
-
-def style_label(style: ExportStylePreset) -> str:
-    return {
-        ExportStylePreset.COLOR_AND_LABEL: "颜色 + 编号",
-        ExportStylePreset.COLOR_ONLY: "仅颜色",
-        ExportStylePreset.LABEL_ONLY: "仅编号",
-    }[style]

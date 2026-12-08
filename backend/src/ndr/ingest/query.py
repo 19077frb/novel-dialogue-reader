@@ -22,10 +22,9 @@ from ..domain.documents import (
     ChapterOut,
     ContentNodeOut,
     ContentResponse,
-    JobOut,
 )
 from ..domain.enums import ErrorCode
-from ..storage.models import Book, BookVersion, Chapter, ContentNode, Job
+from ..storage.models import Book, BookVersion, Chapter, ContentNode
 from ..storage.paths import resolve_within
 
 
@@ -80,6 +79,19 @@ def get_book_or_404(session: Session, book_id: str) -> Book:
     if book is None:
         raise ApiError.not_found("书籍不存在", book_id=book_id)
     return book
+
+
+def active_book_version_or_409(session: Session, book_id: str) -> tuple[Book, BookVersion]:
+    book = get_book_or_404(session, book_id)
+    version = active_version(session, book)
+    if version is None:
+        raise ApiError(
+            ErrorCode.NOT_FOUND,
+            "书籍还没有可用版本",
+            details={"book_id": book_id},
+            status_code=409,
+        )
+    return book, version
 
 
 def reading_chapter_titles(session: Session, books: list[Book]) -> dict[str, str | None]:
@@ -215,31 +227,6 @@ def load_canonical_text(settings: Settings, version: BookVersion) -> str:
         while len(_cached_texts) > _TEXT_CACHE_LIMIT:
             _cached_texts.popitem(last=False)
     return text
-
-
-def job_out(job: Job) -> JobOut:
-    def _load(raw: str | None) -> dict[str, object] | None:
-        if not raw:
-            return None
-        try:
-            value = json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-        return value if isinstance(value, dict) else None
-
-    return JobOut(
-        id=job.id,
-        kind=job.kind,
-        purpose=job.purpose,
-        state=job.state,
-        book_id=job.book_id,
-        book_version_id=job.book_version_id,
-        progress=_load(job.progress_json),
-        checkpoint=_load(job.checkpoint_json),
-        last_error=job.last_error,
-        created_at=job.created_at,
-        updated_at=job.updated_at,
-    )
 
 
 def _load_payload(tree_json: str | None) -> dict[str, object]:

@@ -57,14 +57,13 @@ from ..domain.corrections import (
     UndoOut,
 )
 from ..domain.enums import (
-    ErrorCode,
     JobKind,
     JobPurpose,
     ReviewQueueStatus,
     ReviewReason,
 )
 from ..domain.jobs import JobDetailOut
-from ..ingest.query import active_version, get_book_or_404, load_canonical_text
+from ..ingest.query import active_book_version_or_409, load_canonical_text
 from ..jobs.scheduler import run_job
 from ..jobs.service import create_inference_job, job_detail
 from ..storage.models import Book, BookVersion, Gap, ModelProfile, Quote
@@ -80,18 +79,6 @@ gaps_router = APIRouter(prefix="/gaps", tags=["corrections"])
 corrections_router = APIRouter(prefix="/corrections", tags=["corrections"])
 scenes_router = APIRouter(prefix="/scenes", tags=["corrections"])
 
-
-def _active_version_or_409(session: Session, book_id: str):  # noqa: ANN202
-    book = get_book_or_404(session, book_id)
-    version = active_version(session, book)
-    if version is None:
-        raise ApiError(
-            ErrorCode.NOT_FOUND,
-            "书籍还没有可用版本",
-            details={"book_id": book_id},
-            status_code=409,
-        )
-    return book, version
 
 @book_router.post(
     "/{book_id}/review-items/cleanup-dependencies",
@@ -123,7 +110,7 @@ def list_review_items_route(
     session: Session = Depends(get_session),
 ) -> DataEnvelope[ReviewQueueResponse]:
     settings = request.app.state.settings
-    _, version = _active_version_or_409(session, book_id)
+    _, version = active_book_version_or_409(session, book_id)
     canonical_text = load_canonical_text(settings, version)
     items, next_cursor = list_review_items(
         session,

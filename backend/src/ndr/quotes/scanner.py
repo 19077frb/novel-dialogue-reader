@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from ..domain.enums import QuoteKind
@@ -377,7 +377,3 @@ def scan_quotes(
         "normalized_closes": normalized_closes,
     }
     return ScanResult(quotes=quotes, warnings=tuple(warnings), stats=stats)
-
-
-def longest_quote_length(quotes: Iterable[ScannedQuote]) -> int:
-    return max((quote.length_cp for quote in quotes), default=0)

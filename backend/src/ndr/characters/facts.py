@@ -247,19 +247,6 @@ def append_identity_records(
     return True
 
 
-def visible_identity_facts(
-    character: BookCharacter,
-    version: BookVersion,
-    *,
-    horizon: int,
-) -> tuple[CharacterIdentityFact, ...]:
-    return tuple(
-        f
-        for f in visible_identity_records(character, version, horizon=horizon)
-        if isinstance(f, CharacterIdentityFact)
-    )
-
-
 def visible_identity_records(character, version, *, horizon: int) -> tuple[IdentityRecord, ...]:
     if type(horizon) is not int or not 0 <= horizon <= version.canonical_length_cp:
         raise ValueError("Explicit identity horizon must be within the original")

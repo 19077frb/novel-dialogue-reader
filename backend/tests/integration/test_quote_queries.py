@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -10,6 +11,7 @@ from ndr.domain.enums import AnnotationSource, AnnotationStatus, QuoteKind
 from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     Annotation,
+    Book,
     Quote,
     QuoteNormalization,
     Scene,
@@ -449,3 +451,26 @@ def test_quotes_of_unknown_book_return_contract_error(migrated_client: TestClien
 
     detail = migrated_client.get("/api/quotes/nope")
     assert detail.status_code == 404
+
+
+@pytest.mark.parametrize("endpoint", ["quotes", "review-items"])
+@pytest.mark.parametrize("book_state", ["missing", "no-active-version", "missing-version"])
+def test_book_read_endpoints_require_an_available_version(
+    migrated_client: TestClient, endpoint: str, book_state: str,
+) -> None:
+    book_id = "missing-book"
+    if book_state != "missing":
+        book_id = _import(migrated_client)["book_id"]
+        with transaction(migrated_client.app.state.session_factory) as session:
+            book = session.get(Book, book_id)
+            assert book is not None
+            book.active_version_id = None if book_state == "no-active-version" else "missing-version"
+
+    response = migrated_client.get(f"/api/books/{book_id}/{endpoint}")
+
+    assert response.status_code == (404 if book_state == "missing" else 409)
+    assert response.json()["error"] == {
+        "code": "NOT_FOUND",
+        "message": "书籍不存在" if book_state == "missing" else "书籍还没有可用版本",
+        "details": {"book_id": book_id},
+    }

@@ -19,7 +19,6 @@ import type {
   ReviewQueueResponse,
   ReviewQueueStatus,
   ReviewReason,
-  SpeakerRevisionOut,
   StaleReviewCleanupOut,
   UndoOut,
 } from './types'
@@ -152,34 +151,6 @@ export function submitGapCorrection(
     signal,
     body: {
       decision: input.decision,
-      expected_scene_version: input.expectedSceneVersion ?? null,
-      note: input.note ?? '',
-    },
-  })
-}
-
-export interface SpeakerRevisionInput {
-  visibleFromCp?: number | null
-  operation: 'MERGE' | 'SPLIT'
-  sourceGroupIds?: string[]
-  buckets?: string[][]
-  expectedSceneVersion?: number | null
-  note?: string
-}
-
-export function submitSpeakerRevision(
-  sceneId: string,
-  input: SpeakerRevisionInput,
-  signal?: AbortSignal,
-): Promise<SpeakerRevisionOut> {
-  return apiData<SpeakerRevisionOut>(`/api/scenes/${sceneId}/speaker-revisions`, {
-    method: 'POST',
-    signal,
-    body: {
-      operation: input.operation,
-      visible_from_cp: input.visibleFromCp ?? null,
-      source_group_ids: input.sourceGroupIds ?? [],
-      buckets: input.buckets ?? [],
       expected_scene_version: input.expectedSceneVersion ?? null,
       note: input.note ?? '',
     },

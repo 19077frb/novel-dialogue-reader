@@ -10,8 +10,6 @@ import { useReaderLayoutStore } from '../stores/readerLayoutStore'
 import { annotationKeys, fetchAnnotations } from '../api/annotations'
 import { fetchReviewQueue } from '../api/review'
 import {
-  fetchBook,
-  fetchChapters,
   fetchContent,
   fetchQuotes,
   queryKeys,
@@ -21,6 +19,7 @@ import { addBookmark, bookmarkKey } from '../api/bookmarks'
 import { BookmarkList } from '../components/BookmarkList'
 import { useReadingProgress } from '../hooks/useReadingProgress'
 import { usePureReadingMode } from '../hooks/usePureReadingMode'
+import { useBook, useBookChapters } from '../hooks/useBookQueries'
 import { getGeneralSettings, useGeneralSettings } from '../settings/preferences'
 import type { ChapterOut, ContentNodeOut, ReadingMode } from '../api/types'
 import { ChapterNavigation } from '../components/ChapterNavigation'
@@ -105,21 +104,13 @@ export default function ReaderPage() {
     if (bookId && sidebarTab === 'bookmarks') setVisitedBookmarks(previous => previous[bookId] ? previous : { ...previous, [bookId]: true })
   }, [bookId, sidebarTab])
 
-  const book = useQuery({
-    queryKey: queryKeys.book(bookId ?? ''),
-    queryFn: ({ signal }) => fetchBook(bookId as string, signal),
-    enabled: Boolean(bookId),
-  })
+  const book = useBook(bookId)
 
   const contentScope = JSON.stringify([bookId, book.data?.active_version_id, chapterId])
   const cursor = pageCursor.scope === contentScope ? pageCursor.cursor : null
   const setCursor = useCallback((next: string | null) => setPageCursor({ scope: contentScope, cursor: next }), [contentScope])
 
-  const chapters = useQuery({
-    queryKey: queryKeys.chapters(bookId ?? ''),
-    queryFn: ({ signal }) => fetchChapters(bookId as string, signal),
-    enabled: Boolean(bookId) && book.isSuccess,
-  })
+  const chapters = useBookChapters(bookId, book.isSuccess)
 
   useEffect(() => () => {
     if (catalogRefreshTimer.current !== null) window.clearTimeout(catalogRefreshTimer.current)
