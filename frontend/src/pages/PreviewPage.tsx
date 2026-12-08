@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ProcessingFlow, type ProcessingStep } from '../components/ProcessingFlow'
+import { BookNavigation } from '../components/BookNavigation'
 import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { ListPagination, useListPagination } from '../components/ListPagination'
 
@@ -484,15 +485,11 @@ export default function PreviewPage() {
             选择范围、确认人物，再处理对白。
           </p>
         </div>
-        <nav className="ndr-book-nav" aria-label="本书导航">
-          <Link to={`/books/${bookId}/read${returnChapterId ? `?chapterId=${encodeURIComponent(returnChapterId)}` : ''}`}>去阅读</Link>
-          <Link to={`/books/${bookId}/characters${returnChapterId ? `?chapterId=${encodeURIComponent(returnChapterId)}` : ''}`}>全书人物</Link>
-          <Link to={`/books/${bookId}/review`}>待确认队列</Link>
+        <BookNavigation bookId={bookId} currentPage="preview" chapterId={returnChapterId}>
           <button type="button" onClick={() => setExportOpen(true)} data-testid="open-export">
             导出
           </button>
-          <Link to="/library">返回书架</Link>
-        </nav>
+        </BookNavigation>
       </header>
 
       {book.isError && (

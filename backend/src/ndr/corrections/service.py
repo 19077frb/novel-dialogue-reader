@@ -419,6 +419,7 @@ def apply_gap_correction(
     session.flush()
     outcome.correction_id = correction.id
     after: dict[str, Any] = {"proposed_decision": payload.decision.value}
+    move = None
 
     if payload.decision is GapDecision.BREAK and left_scene is not None:
         for annotation in movable:
@@ -455,19 +456,6 @@ def apply_gap_correction(
                     "created_group_ids": move.created_group_ids,
                 }
             )
-            impact = mark_stale(
-                session,
-                list(
-                    session.execute(
-                        select(Annotation).where(
-                            Annotation.quote_id.in_(move.affected_quote_ids or [""])
-                        )
-                    ).scalars()
-                ),
-                correction_id=correction.id,
-            )
-            outcome.stale_quote_ids = impact.quote_ids
-            outcome.stale_window_ids = impact.window_ids
     elif payload.decision in {GapDecision.CONTINUE, GapDecision.UPDATE}:
         right_scene: Scene | None = None
         if left_scene is not None:
@@ -504,19 +492,21 @@ def apply_gap_correction(
                     "created_group_ids": move.created_group_ids,
                 }
             )
-            impact = mark_stale(
-                session,
-                list(
-                    session.execute(
-                        select(Annotation).where(
-                            Annotation.quote_id.in_(move.affected_quote_ids or [""])
-                        )
-                    ).scalars()
-                ),
-                correction_id=correction.id,
-            )
-            outcome.stale_quote_ids = impact.quote_ids
-            outcome.stale_window_ids = impact.window_ids
+
+    if move is not None:
+        impact = mark_stale(
+            session,
+            list(
+                session.execute(
+                    select(Annotation).where(
+                        Annotation.quote_id.in_(move.affected_quote_ids or [""])
+                    )
+                ).scalars()
+            ),
+            correction_id=correction.id,
+        )
+        outcome.stale_quote_ids = impact.quote_ids
+        outcome.stale_window_ids = impact.window_ids
 
     gap.proposed_decision = payload.decision
     session.flush()

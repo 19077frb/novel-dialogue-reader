@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import select
 
-from ndr.domain.enums import JobState
+from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs.roster import run_character_roster_job
 from ndr.jobs.service import spent_tokens, usage_summary
 from ndr.llm.errors import ProviderError, ProviderErrorKind
@@ -34,6 +34,43 @@ def prepare(client):
         json={"profile_id": profile["id"], "idempotency_key": "roster-usage", "run_now": False},
     ).json()["data"]
     return imported, job
+
+
+def test_book_and_budget_usage_keep_distinct_unknown_counts(migrated_client):
+    client = migrated_client
+    imported, job = prepare(client)
+    attempts = [
+        (InferenceRunState.FAILED, "PROVIDER_CONNECTION_FAILED", None),
+        (InferenceRunState.FAILED, "INVALID_MODEL_OUTPUT", None),
+        (InferenceRunState.SUCCEEDED, None, {"input_tokens": 8, "output_tokens": 3, "total_tokens": 0}),
+        (InferenceRunState.SUCCEEDED, None, {"input_tokens": 2, "output_tokens": 4}),
+        (InferenceRunState.FAILED, "INVALID_MODEL_OUTPUT", {"total_tokens": 9}),
+        (InferenceRunState.SUCCEEDED, None, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
+    ]
+    with client.app.state.session_factory.begin() as session:
+        for index, (state, error, usage) in enumerate(attempts):
+            session.add(InferenceRun(
+                job_id=job["id"], state=state, error_code=error,
+                usage_json=json.dumps(usage) if usage is not None else None,
+                profile_snapshot_json="" if index < 2 else '{"model":"attempt-model"}',
+                request_fingerprint=f"{index:064d}",
+            ))
+
+    with client.app.state.session_factory() as session:
+        spent = spent_tokens(session, job["id"])
+    assert spent == {"input_tokens": 10, "output_tokens": 7, "total_tokens": 15, "unknown_runs": 1}
+
+    response = client.get(f"/api/books/{imported['book_id']}/usage")
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == {
+        "book_id": imported["book_id"], "runs": 6, "unknown_usage_runs": 2,
+        "input_tokens": 10, "output_tokens": 7, "total_tokens": 15,
+        "by_state": {"FAILED": 3, "SUCCEEDED": 3},
+        "by_model": {"fake": 2, "attempt-model": 4},
+    }
+    detail = client.get(f"/api/jobs/{job['id']}").json()["data"]
+    assert detail["unknown_usage_runs"] == 2
+    assert detail["usage"] == spent
 
 
 @pytest.mark.parametrize(

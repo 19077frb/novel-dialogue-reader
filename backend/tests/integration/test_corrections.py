@@ -802,6 +802,59 @@ def test_gap_break_splits_scene_and_undo_restores_membership(
     for quote_id in moved_before:
         assert restored_items[quote_id]["scene_id"] == scene_id
 
+@pytest.mark.parametrize("decision", ["CONTINUE", "UPDATE"])
+def test_gap_merge_marks_moved_quotes_for_review_and_preserves_undo(
+    fake_provider_client: TestClient, migrated_settings: Settings, decision: str,
+) -> None:
+    client = fake_provider_client
+    book_id = _prepare(client, migrated_settings)["book_id"]
+    items = {row["quote_id"]: row for row in annotations_of(client, book_id)["items"]}
+    gaps = client.get(f"/api/books/{book_id}/gaps", params={"limit": 50}).json()["data"]["items"]
+    gap = next(row for row in gaps if row["left_quote_id"] in items
+               and row["right_quote_id"] in items
+               and items[row["left_quote_id"]]["scene_id"]
+               == items[row["right_quote_id"]]["scene_id"])
+    left_id = items[gap["left_quote_id"]]["scene_id"]
+    split = client.post(f"/api/gaps/{gap['gap_id']}/corrections", json={"decision": "BREAK"})
+    assert split.status_code == 201, split.text
+    split_data = split.json()["data"]
+    moved = set(split_data["affected_quote_ids"])
+    right_id = split_data["opened_scene_id"]
+    assert moved and right_id != left_id
+
+    response = client.post(f"/api/gaps/{gap['gap_id']}/corrections", json={"decision": decision})
+    assert response.status_code == 201, response.text
+    result = response.json()["data"]
+    assert result["previous_decision"] == "BREAK"
+    assert result["decision"] == decision
+    assert set(result["affected_quote_ids"]) == moved
+    assert set(result["stale_quote_ids"]) == moved
+    assert result["closed_scene_ids"] == [right_id]
+    assert result["opened_scene_id"] is None
+    assert _scene_state(migrated_settings, left_id)["status"] == "OPEN"
+    assert _scene_state(migrated_settings, right_id)["status"] == "CLOSED"
+    merged = {row["quote_id"]: row for row in annotations_of(client, book_id)["items"]}
+    assert all(merged[quote_id]["scene_id"] == left_id and merged[quote_id]["stale"]
+               for quote_id in moved)
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        reviews = list(session.scalars(select(ReviewItem).where(
+            ReviewItem.quote_id.in_(moved), ReviewItem.reason == ReviewReason.STALE_DEPENDENCY,
+        )))
+        assert {row.quote_id for row in reviews} == moved
+        assert all(row.queue_status is ReviewQueueStatus.PENDING
+                   and json.loads(row.candidates_json)["correction_id"] == result["correction_id"]
+                   for row in reviews)
+        history = session.scalars(select(AnnotationHistory).where(
+            AnnotationHistory.correction_id == result["correction_id"],
+        ))
+        assert {json.loads(row.snapshot_json)["scene_id"] for row in history} == {right_id}
+
+    undone = client.post(f"/api/corrections/{result['correction_id']}/undo")
+    assert undone.status_code == 201, undone.text
+    assert undone.json()["data"]["restored"]["proposed_decision"] == "BREAK"
+    assert set(undone.json()["data"]["affected_quote_ids"]) == moved
+
+
 def test_gap_correction_uncertain_keeps_boundary_in_review_queue(
     fake_provider_client: TestClient, migrated_settings: Settings
 ) -> None:

@@ -6,13 +6,14 @@
  */
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { PaginatedItems } from '../components/ListPagination'
 import { ReadErrorNotice } from '../components/ReadErrorNotice'
 
 import { fetchGaps } from '../api/books'
 import { useBook, useBookChapters } from '../hooks/useBookQueries'
+import { BookNavigation } from '../components/BookNavigation'
 import { cleanupDependencyReviews, fetchReviewQueue, submitGapCorrection, type ReviewFilters } from '../api/review'
 import type {
   GapDecision,
@@ -163,12 +164,7 @@ export default function ReviewPage() {
             按章节检查对白归属与场景边界，结合各状态数量完成复核。
           </p>
         </div>
-        <nav className="ndr-book-nav" aria-label="本书导航">
-          <Link to={`/books/${bookId}/read`}>去阅读</Link>
-          <Link to={`/books/${bookId}/preview`}>预览与处理</Link>
-          <Link to={`/books/${bookId}/characters`}>全书人物</Link>
-          <Link to="/library">返回书架</Link>
-        </nav>
+        <BookNavigation bookId={bookId} currentPage="review" />
       </header>
 
       <section className="card ndr-review-filters" aria-label="筛选待确认项">
