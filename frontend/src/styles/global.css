@@ -242,6 +242,7 @@ textarea {
 
 /* 表单字段标签统一规格；新表单直接给 label 加 .ndr-field 即可获得相同样式 */
 .ndr-field,
+.ndr-import-controls label,
 .ndr-toolbar label,
 .ndr-profile-form label,
 .ndr-range-picker label,
@@ -399,13 +400,6 @@ textarea:focus-visible {
   align-items: end;
 }
 
-.ndr-import-controls label {
-  display: grid;
-  gap: 4px;
-  font-size: 0.9rem;
-  color: var(--ndr-muted);
-}
-
 .ndr-book-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -419,7 +413,9 @@ textarea:focus-visible {
   gap: 8px;
 }
 
-.ndr-book-card header {
+.ndr-book-card header,
+.ndr-profile-card header,
+.ndr-review-item-main {
   display: flex;
   gap: 8px;
   align-items: baseline;
@@ -765,6 +761,7 @@ textarea:focus-visible {
   max-width: 720px;
 }
 
+.ndr-profile-card,
 .ndr-profile-form fieldset {
   border: 1px solid var(--ndr-border);
   border-radius: var(--ndr-radius-control);
@@ -787,7 +784,9 @@ textarea:focus-visible {
   color: inherit;
 }
 
-.ndr-form-actions {
+.ndr-form-actions,
+.ndr-review-item-actions,
+.ndr-drawer-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
@@ -799,30 +798,13 @@ textarea:focus-visible {
   gap: 12px;
 }
 
-.ndr-profile-card {
-  border: 1px solid var(--ndr-border);
-  border-radius: var(--ndr-radius-control);
-  padding: 12px;
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
 .ndr-profile-card dl { grid-template-columns: max-content minmax(0, 1fr); }
 .ndr-profile-card dd { margin-left: 0; overflow-wrap: anywhere; }
 .ndr-profile-card h3 { min-width: 0; overflow-wrap: anywhere; }
-.ndr-profile-card header { flex-wrap: wrap; }
 .ndr-profile-form > *, .ndr-field { min-width: 0; }
 .ndr-profile-form .ndr-range-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 600px) {
   .ndr-profile-form .ndr-range-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
-.ndr-profile-card header {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
 }
 
 .ndr-badge-key {
@@ -912,7 +894,11 @@ textarea:focus-visible {
 }
 
 .ndr-range-picker,
-.ndr-budget-form {
+.ndr-budget-form,
+.ndr-correction-form,
+.ndr-recheck,
+.ndr-gap-decision,
+.ndr-quote-context {
   border: 1px solid var(--ndr-border);
   border-radius: var(--ndr-radius-control);
   padding: 12px;
@@ -985,22 +971,9 @@ textarea:focus-visible {
   gap: 8px;
 }
 
-.ndr-review-item-main {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  flex-wrap: wrap;
-}
-
 .ndr-review-text {
   flex: 1 1 240px;
   min-width: 0;
-}
-
-.ndr-review-item-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .ndr-drawer-backdrop {
@@ -1040,7 +1013,8 @@ textarea:focus-visible {
   align-content: start;
 }
 
-.ndr-drawer-header {
+.ndr-drawer-header,
+.ndr-dialog-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1058,23 +1032,6 @@ textarea:focus-visible {
 .ndr-drawer-annotation {
   font-size: 0.9rem;
   grid-template-columns: max-content 1fr;
-}
-
-.ndr-drawer-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.ndr-correction-form,
-.ndr-recheck,
-.ndr-gap-decision,
-.ndr-quote-context {
-  border: 1px solid var(--ndr-border);
-  border-radius: var(--ndr-radius-control);
-  padding: 12px;
-  display: grid;
-  gap: 8px;
 }
 
 .ndr-context-line {
@@ -1129,13 +1086,6 @@ textarea:focus-visible {
   padding: 16px;
   width: min(720px, 100%);
   display: grid;
-  gap: 12px;
-}
-
-.ndr-dialog-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
   gap: 12px;
 }
 

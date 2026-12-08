@@ -25,19 +25,10 @@ from ..domain.corrections import (
 )
 from ..domain.enums import ErrorCode, QuoteKind, ReviewQueueStatus, ReviewReason
 from ..domain.quotes import QuoteDetailOut
+from ..json_values import load_json
 from ..storage.models import Annotation, Gap, Quote, ReviewItem, Scene, SpeakerGroup
 from .invalidator import upsert_review_item
 from .scenes import label_map_for_scene
-
-
-def load_json(raw: str | None, default: Any) -> Any:
-    if not raw:
-        return default
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        return default
-    return value
 
 
 def annotation_out(annotation: Annotation, label_map: Mapping[str, str]) -> AnnotationStateOut:

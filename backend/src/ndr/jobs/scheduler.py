@@ -46,6 +46,8 @@ from ..domain.enums import (
     ReadingMode,
     SpeakerBasis,
 )
+from ..json_values import json_object as _json_of
+from ..json_values import json_string_list as _json_list
 from ..llm.adapter import FAKE_PROVIDER_PROTOCOL, PROTOCOL_CAPABILITIES, ProviderAdapter
 from ..llm.adapters import AdapterSpec, build_adapter
 from ..llm.errors import ProviderError, ProviderErrorKind
@@ -113,14 +115,6 @@ OUTPUT_TOKENS_PER_TARGET = 128
 _diagnostic_dispatches: ContextVar[int | None] = ContextVar("dialogue_dispatches", default=None)
 
 
-def _json_list(raw: str | None) -> list[str]:
-    try:
-        value = json.loads(raw or "[]")
-    except json.JSONDecodeError:
-        return []
-    return [str(item) for item in value] if isinstance(value, list) else []
-
-
 def _output_token_reserve(snapshot: dict[str, Any] | None, target_count: int) -> int:
     """按契约规模预留输出，并受配置的 max_tokens 上限约束。"""
 
@@ -178,16 +172,6 @@ class JobRunOutcome:
             "errors": list(self.errors),
             "usage": self.usage,
         }
-
-
-def _json_of(raw: str | None) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 def _budget_of(job: Job) -> dict[str, Any]:

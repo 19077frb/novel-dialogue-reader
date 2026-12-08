@@ -24,6 +24,7 @@ from ..domain.documents import (
     ContentResponse,
 )
 from ..domain.enums import ErrorCode
+from ..json_values import json_object
 from ..storage.models import Book, BookVersion, Chapter, ContentNode
 from ..storage.paths import resolve_within
 
@@ -230,13 +231,7 @@ def load_canonical_text(settings: Settings, version: BookVersion) -> str:
 
 
 def _load_payload(tree_json: str | None) -> dict[str, object]:
-    if not tree_json:
-        return {}
-    try:
-        value = json.loads(tree_json)
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
+    return json_object(tree_json)
 
 
 def content_nodes(

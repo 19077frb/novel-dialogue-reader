@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import html as html_module
-import json
 from dataclasses import dataclass, field
 from itertools import groupby
 from typing import Any
@@ -22,6 +21,7 @@ from ..characters.colors import BASE_COLORS, color_css
 from ..domain.enums import ContentNodeType, ExportStylePreset
 from ..ingest.query import load_canonical_text
 from ..intervals import SpanIndex
+from ..json_values import json_object as _load_payload
 from ..storage.models import Book, BookVersion, Chapter, ContentNode
 
 EXPORTER_VERSION = "exporter-8"
@@ -144,16 +144,6 @@ def style_uses(style: ExportStylePreset) -> tuple[bool, bool]:
     if style is ExportStylePreset.LABEL_ONLY:
         return False, True
     return True, True
-
-
-def _load_payload(raw: str | None) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 def usable_items(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:

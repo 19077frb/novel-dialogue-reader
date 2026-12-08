@@ -33,6 +33,7 @@ from ..ingest.document import collapse_whitespace, has_chapter_body_text
 from ..ingest.query import load_canonical_text
 from ..jobs.request_keys import bind_request_key, find_request_job
 from ..jobs.service import digest_request, profile_snapshot
+from ..json_values import json_string_list as _json_list
 from ..llm.prompts import build_roster_messages
 from ..llm.schemas import RosterOutput
 from ..llm.sourced_roster import (
@@ -57,16 +58,6 @@ from .identity import supplement_aliases
 from .input_view import IDENTITY_INPUT_VERSION, project_identity_state
 from .names import GENERIC_NAMES, matches_name, revealed_name, undecorated_name
 from .prompt_catalog import IDENTITY_PROMPT_VERSION
-
-
-def _json_list(raw: str | None) -> list[str]:
-    if not raw:
-        return []
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        return []
-    return [str(item) for item in value] if isinstance(value, list) else []
 
 
 def _normalize(value: str | None) -> str:

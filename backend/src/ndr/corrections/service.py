@@ -42,6 +42,7 @@ from ..domain.enums import (
     SceneStatus,
     SpeakerBasis,
 )
+from ..json_values import load_json
 from ..storage.models import (
     Annotation,
     Correction,
@@ -75,15 +76,6 @@ ALLOWED_QUOTE_ACTIONS = {
     CorrectionAction.MARK_UNKNOWN,
 }
 
-
-def load_json(raw: str | None, default: Any) -> Any:
-    if not raw:
-        return default
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError:
-        return default
-    return value
 
 @dataclass
 class QuoteCorrectionOutcome:
