@@ -4,8 +4,6 @@ export const SPEAKER_COLORS = [
   ...Array.from({ length: 16 }, (_, index) => `var(--ndr-speaker-${index})`),
 ] as const
 
-export const UNKNOWN_COLOR = 'var(--ndr-muted)'
-
 /** 取色号对应颜色；没有色号（未知/不可见）时返回 undefined，表示不着色。 */
 export function colorForIndex(index: number | null | undefined): string | undefined {
   if (index === null || index === undefined) return undefined

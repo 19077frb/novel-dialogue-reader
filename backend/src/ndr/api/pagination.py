@@ -16,7 +16,6 @@ from typing import Any
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
-from ..domain.common import CursorPage
 from ..domain.enums import ErrorCode
 from .errors import ApiError
 
@@ -76,7 +75,3 @@ def chronological_cursor(session: Session, model: Any, cursor: str) -> Any:
     else:
         raise ApiError.validation("cursor 内容不合法")
     return tuple_(model.created_at, model.id) > (created, row_id)
-
-
-def build_page(items: list[Any], *, next_cursor: str | None = None) -> CursorPage[Any]:
-    return CursorPage(items=items, next_cursor=next_cursor)

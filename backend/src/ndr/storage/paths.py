@@ -54,10 +54,6 @@ def book_source_path(settings: Settings, book_id: str, suffix: str = ".bin") -> 
     return resolve_within(settings, Path("books") / book_id / f"source{suffix}")
 
 
-def version_dir(settings: Settings, book_id: str, version_id: str) -> Path:
-    return resolve_within(settings, Path("books") / book_id / "versions" / version_id)
-
-
 def version_canonical_path(settings: Settings, book_id: str, version_id: str) -> Path:
     return resolve_within(
         settings, Path("books") / book_id / "versions" / version_id / "canonical.txt"

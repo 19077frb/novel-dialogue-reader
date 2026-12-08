@@ -8,8 +8,6 @@ import { ListPagination, useListPagination } from '../components/ListPagination'
 import { annotationKeys, fetchAnnotations } from '../api/annotations'
 import {
   completeChapterProcessing,
-  fetchBook,
-  fetchChapters,
   fetchContent,
   fetchQuotes,
   queryKeys,
@@ -49,6 +47,7 @@ import { DialogueStrategySettings } from '../components/DialogueStrategySettings
 import { RosterRepairSettings } from '../components/RosterRepairSettings'
 import { getGeneralSettings, useGeneralSettings } from '../settings/preferences'
 import { chapterFilterReason } from '../processing/chapterFilter'
+import { useBook, useBookChapters } from '../hooks/useBookQueries'
 
 interface SingleWindowTask {
   windowId: string
@@ -141,16 +140,8 @@ export default function PreviewPage() {
   const admissions = useAdmissions()
   const restoredWindows = useRef(new Set<string>())
 
-  const book = useQuery({
-    queryKey: queryKeys.book(bookId ?? ''),
-    queryFn: ({ signal }) => fetchBook(bookId as string, signal),
-    enabled: Boolean(bookId),
-  })
-  const chapters = useQuery({
-    queryKey: queryKeys.chapters(bookId ?? ''),
-    queryFn: ({ signal }) => fetchChapters(bookId as string, signal),
-    enabled: Boolean(bookId),
-  })
+  const book = useBook(bookId)
+  const chapters = useBookChapters(bookId)
   const profiles = useQuery({
     queryKey: profileKeys.profiles(),
     queryFn: ({ signal }) => fetchProfiles(signal),

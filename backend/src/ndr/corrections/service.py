@@ -57,7 +57,7 @@ from .invalidator import (
     resolve_review_items,
     upsert_review_item,
 )
-from .review import review_count_map, review_counts
+from .review import review_count_map
 from .scenes import (
     ensure_membership,
     ensure_scene_for_quote,
@@ -333,9 +333,6 @@ def correction_out(outcome: QuoteCorrectionOutcome, counts: ReviewItemCountsOut)
         updated_review_counts=review_count_map(counts),
     )
 
-
-def review_counts_for(session: Session, book_version_id: str) -> ReviewItemCountsOut:
-    return review_counts(session, book_version_id)
 
 @dataclass
 class GapCorrectionOutcome:

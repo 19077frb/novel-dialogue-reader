@@ -246,7 +246,6 @@ textarea {
 .ndr-profile-form label,
 .ndr-range-picker label,
 .ndr-budget-form label,
-.ndr-preview-model label,
 .ndr-review-filters label,
 .ndr-correction-form label,
 .ndr-recheck label,
@@ -351,55 +350,6 @@ select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--ndr-accent);
   outline-offset: 2px;
-}
-
-.ndr-app-header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--ndr-border);
-  padding-bottom: 16px;
-}
-
-.ndr-brand h1 {
-  font-size: 1.35rem;
-  letter-spacing: 0.01em;
-}
-
-.ndr-app-nav {
-  display: flex;
-  gap: 2px;
-  background: var(--ndr-card);
-  border: 1px solid var(--ndr-border);
-  border-radius: var(--ndr-radius-pill);
-  padding: 3px;
-}
-
-.ndr-app-nav a {
-  padding: 6px 16px;
-  border-radius: var(--ndr-radius-pill);
-  color: var(--ndr-muted);
-  text-decoration: none;
-  font-weight: 600;
-  font-size: 0.92rem;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.ndr-app-nav a:hover {
-  color: var(--ndr-accent);
-}
-
-.ndr-app-nav a.active {
-  background: var(--ndr-accent);
-  color: var(--ndr-on-solid);
-}
-
-@media (prefers-color-scheme: dark) {
-  .ndr-app-nav a.active {
-    color: var(--ndr-on-solid);
-  }
 }
 
 .ndr-health-pill {
@@ -518,13 +468,6 @@ textarea:focus-visible {
   justify-content: space-between;
   gap: 16px;
   align-items: center;
-}
-
-.ndr-reader-body {
-  display: grid;
-  grid-template-columns: 260px 1fr;
-  gap: 16px;
-  align-items: start;
 }
 
 .ndr-reader-sidebar {
@@ -764,10 +707,6 @@ textarea:focus-visible {
 
 /* 360px 窄屏与 1280px 宽屏都要可读 */
 @media (max-width: 900px) {
-  .ndr-reader-body {
-    grid-template-columns: 1fr;
-  }
-
   .ndr-reader-sidebar {
     position: static;
     max-height: 40vh;
@@ -973,8 +912,7 @@ textarea:focus-visible {
 }
 
 .ndr-range-picker,
-.ndr-budget-form,
-.ndr-preview-model {
+.ndr-budget-form {
   border: 1px solid var(--ndr-border);
   border-radius: var(--ndr-radius-control);
   padding: 12px;
@@ -1659,13 +1597,9 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--ndr-accent); }
 .ndr-list-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
 .ndr-list-pagination .status-error { flex-basis: 100%; }
 
-.ndr-task-queue-list { list-style: none; padding: 0; }
 .ndr-task-queue-range { min-width: 0; overflow-wrap: anywhere; }
 .ndr-task-queue-range .ndr-step-heading { flex-wrap: wrap; align-items: center; }
 .ndr-task-queue-range .ndr-step-heading > strong { flex: 1 1 220px; }
-.ndr-task-queue-list > li { padding: 12px 0; border-bottom: 1px solid var(--ndr-border); overflow-wrap: anywhere; }
-.ndr-task-queue-list > li > span { margin-right: 12px; color: var(--ndr-muted); }
-.ndr-task-queue-list > li > button { margin: 8px 8px 0 0; }
 
 /* Nova icon controls use square hit areas, including link buttons. */
 [data-slot='button'][data-size^='icon'] { padding: 0; width: 32px; height: 32px; min-height: 32px; }

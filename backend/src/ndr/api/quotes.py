@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 from ..corrections.review import build_quote_detail as _build_quote_detail
 from ..domain.common import CursorPage, DataEnvelope
 from ..domain.enums import (
-    ErrorCode,
     JobKind,
     JobState,
     QuoteNormalizationSource,
@@ -36,7 +35,7 @@ from ..domain.quotes import (
     QuoteOut,
     ScanResultOut,
 )
-from ..ingest.query import active_version, get_book_or_404, load_canonical_text
+from ..ingest.query import active_book_version_or_409, load_canonical_text
 from ..quotes.normalization import detect_auto_close_suggestions, upsert_suggestions
 from ..quotes.service import (
     list_gaps,
@@ -54,19 +53,6 @@ router = APIRouter(prefix="/books", tags=["quotes"])
 quote_router = APIRouter(prefix="/quotes", tags=["quotes"])
 
 
-def _active_version_or_409(session: Session, book_id: str) -> tuple:  # noqa: ANN401
-    book = get_book_or_404(session, book_id)
-    version = active_version(session, book)
-    if version is None:
-        raise ApiError(
-            ErrorCode.NOT_FOUND,
-            "书籍还没有可用版本",
-            details={"book_id": book_id},
-            status_code=409,
-        )
-    return book, version
-
-
 @router.get(
     "/{book_id}/quotes",
     response_model=DataEnvelope[CursorPage[QuoteOut]],
@@ -81,7 +67,7 @@ def list_quotes_route(
     session: Session = Depends(get_session),
 ) -> DataEnvelope[CursorPage[QuoteOut]]:
     settings = request.app.state.settings
-    _, version = _active_version_or_409(session, book_id)
+    _, version = active_book_version_or_409(session, book_id)
     items, next_cursor = list_quotes(
         session,
         settings,
@@ -107,7 +93,7 @@ def list_gaps_route(
     session: Session = Depends(get_session),
 ) -> DataEnvelope[CursorPage[GapOut]]:
     settings = request.app.state.settings
-    _, version = _active_version_or_409(session, book_id)
+    _, version = active_book_version_or_409(session, book_id)
     items, next_cursor = list_gaps(
         session,
         settings,
@@ -132,7 +118,7 @@ def locate_route(
     session: Session = Depends(get_session),
 ) -> DataEnvelope[LocateOut]:
     settings = request.app.state.settings
-    _, version = _active_version_or_409(session, book_id)
+    _, version = active_book_version_or_409(session, book_id)
     result = locate(session, settings, version, start_cp=start_cp, end_cp=end_cp)
     return DataEnvelope(data=result, request_id=current_request_id(request))
 
@@ -150,7 +136,7 @@ def scan_quotes_route(
     settings = request.app.state.settings
     factory = request.app.state.session_factory
     with transaction(factory) as session:
-        book, version = _active_version_or_409(session, book_id)
+        book, version = active_book_version_or_409(session, book_id)
         outcome = scan_and_store(session, settings, version)
         job = Job(
             kind=JobKind.RECOMPUTE,
@@ -260,7 +246,7 @@ def list_quote_normalizations_route(
     book_id: str,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[list[QuoteNormalizationOut]]:
-    _, version = _active_version_or_409(session, book_id)
+    _, version = active_book_version_or_409(session, book_id)
     rows = session.execute(
         select(QuoteNormalization)
         .where(QuoteNormalization.book_version_id == version.id)
@@ -285,7 +271,7 @@ def refresh_quote_normalizations_route(
     settings = request.app.state.settings
     factory = request.app.state.session_factory
     with transaction(factory) as session:
-        book, version = _active_version_or_409(session, book_id)
+        book, version = active_book_version_or_409(session, book_id)
         text = load_canonical_text(settings, version)
         created = upsert_suggestions(
             session,
@@ -319,7 +305,7 @@ def update_quote_normalization_route(
     settings = request.app.state.settings
     factory = request.app.state.session_factory
     with transaction(factory) as session:
-        book, version = _active_version_or_409(session, book_id)
+        book, version = active_book_version_or_409(session, book_id)
         row = session.get(QuoteNormalization, normalization_id)
         if row is None or row.book_version_id != version.id:
             raise ApiError.not_found(

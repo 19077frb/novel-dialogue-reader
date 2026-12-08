@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import io
 import zipfile
 
 from ..api.errors import ApiError
@@ -119,7 +118,3 @@ def read_resource_bytes(
             details={"book_id": book.id, "reason": str(exc)},
             status_code=409,
         ) from exc
-
-
-def open_zip_from_bytes(payload: bytes) -> zipfile.ZipFile:  # pragma: no cover - 供测试/工具使用
-    return zipfile.ZipFile(io.BytesIO(payload))

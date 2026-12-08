@@ -11,7 +11,8 @@ import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { PaginatedItems } from '../components/ListPagination'
 import { ReadErrorNotice } from '../components/ReadErrorNotice'
 
-import { fetchBook, fetchChapters, fetchGaps, queryKeys } from '../api/books'
+import { fetchGaps } from '../api/books'
+import { useBook, useBookChapters } from '../hooks/useBookQueries'
 import { cleanupDependencyReviews, fetchReviewQueue, submitGapCorrection, type ReviewFilters } from '../api/review'
 import type {
   GapDecision,
@@ -100,16 +101,8 @@ export default function ReviewPage() {
     [chapterId, reason, queueStatus],
   )
 
-  const book = useQuery({
-    queryKey: queryKeys.book(bookId ?? ''),
-    queryFn: ({ signal }) => fetchBook(bookId as string, signal),
-    enabled: Boolean(bookId),
-  })
-  const chapters = useQuery({
-    queryKey: queryKeys.chapters(bookId ?? ''),
-    queryFn: ({ signal }) => fetchChapters(bookId as string, signal),
-    enabled: Boolean(bookId),
-  })
+  const book = useBook(bookId)
+  const chapters = useBookChapters(bookId)
   const gaps = useQuery({
     queryKey: ['gaps', bookId ?? ''],
     queryFn: ({ signal }) => fetchGaps(bookId as string, { limit: 200 }, signal),

@@ -35,9 +35,4 @@ export function annotationColor(annotation: AnnotationItemOut): string | undefin
   return colorForIndex(annotation.color_index)
 }
 
-/** 标注在视觉上是否要显示（不可见的不着色）。 */
-export function annotationVisible(annotation: AnnotationItemOut): boolean {
-  return !annotation.withheld && (annotation.color_index !== null || annotation.status === 'UNKNOWN')
-}
-
 export { colorForIndex, labelText }

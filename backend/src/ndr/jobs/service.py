@@ -750,16 +750,6 @@ def _spent_tokens(rows) -> dict[str, int]:  # noqa: ANN001
     }
 
 
-def count_runs(session: Session, job_id: str, states: tuple[str, ...]) -> int:
-    return int(
-        session.execute(
-            select(func.count(InferenceRun.id)).where(
-                InferenceRun.job_id == job_id, InferenceRun.state.in_(states)
-            )
-        ).scalar_one()
-    )
-
-
 def profile_for_job(session: Session, job: Job) -> ModelProfile | None:
     if not job.profile_snapshot_json:
         return None

@@ -343,23 +343,6 @@ def _strong_profile(session: Session, job: Job) -> ModelProfile | None:
     return session.get(ModelProfile, str(profile_id))
 
 
-def _unresolved_targets(session: Session, window) -> list[str]:  # noqa: ANN001
-    """Return unresolved and low-confidence targets in window order."""
-
-    quote_ids = list(window.target_quote_ids)
-    if not quote_ids:
-        return []
-    rows = session.execute(
-        select(Annotation).where(
-            Annotation.quote_id.in_(quote_ids),
-            Annotation.status.in_((AnnotationStatus.UNKNOWN, AnnotationStatus.PROVISIONAL)),
-            Annotation.user_locked.is_(False),
-        )
-    ).scalars()
-    unresolved = {row.quote_id for row in rows}
-    return [quote_id for quote_id in quote_ids if quote_id in unresolved]
-
-
 def _plan(
     session: Session,
     settings: Settings,

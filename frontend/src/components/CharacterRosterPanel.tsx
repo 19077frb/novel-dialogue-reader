@@ -18,6 +18,7 @@ import { ProposalDiagnostics } from './ProposalDiagnostics'
 import { JOB_STATE_LABELS } from './JobPanel'
 import { getProcessingPreferences, rosterRepairOptions } from '../processing/preferences'
 import { readJournal, writeJournal, removeJournal } from '../processing/journal'
+import { TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 import { freshIdempotencyKey, fetchRecentJobs } from '../api/jobs'
 import type {
   JobDetailOut,
@@ -56,15 +57,6 @@ interface RosterDraftJournal {
   drafts: DraftCandidate[]
   pov: string | null
 }
-
-const TERMINAL_JOB_STATES = new Set<JobDetailOut['state']>([
-  'COMPLETED',
-  'FAILED',
-  'BUDGET_EXHAUSTED',
-  'PAUSED',
-  'NEEDS_RECONCILIATION',
-  'PARTIAL',
-])
 
 function draftFromCandidate(item: RosterCharacterCandidate): DraftCandidate {
   return {

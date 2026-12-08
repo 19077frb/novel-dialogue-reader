@@ -26,12 +26,11 @@ from ..storage.models import (
     BookVersion,
     Correction,
     IdentityRevision,
-    Quote,
     Scene,
     SpeakerGroup,
 )
 from ..storage.transactions import check_version
-from .history import annotation_snapshot, write_annotation_history
+from .history import write_annotation_history
 from .invalidator import mark_stale
 from .scenes import next_display_label, quote_order
 
@@ -290,24 +289,3 @@ def speaker_revision_out(
         stale_quote_ids=list(outcome.stale_quote_ids),
         updated_review_counts={**counts},
     )
-
-
-def scene_annotations_after(session: Session, scene_id: str) -> list[Annotation]:
-    """便于测试断言：场景内当前标注（含 stale 标记）。"""
-
-    return _scene_annotations(session, scene_id)
-
-
-def quote_annotation(session: Session, quote_id: str) -> Annotation | None:
-    return session.execute(
-        select(Annotation).where(Annotation.quote_id == quote_id)
-    ).scalar_one_or_none()
-
-
-def quote_position(session: Session, quote_id: str) -> int | None:
-    quote = session.get(Quote, quote_id)
-    return quote.start_cp if quote is not None else None
-
-
-def annotation_snapshot_of(annotation: Annotation) -> dict[str, object]:
-    return annotation_snapshot(annotation)
