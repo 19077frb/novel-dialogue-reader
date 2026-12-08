@@ -29,6 +29,7 @@ from ..context.budget import estimate_tokens
 from ..diagnostics import log_event, log_failure
 from ..domain.enums import CredentialMode, InferenceRunState, JobKind, JobState
 from ..ingest.query import load_canonical_text
+from ..json_values import json_object
 from ..llm.adapters import AdapterSpec, build_adapter
 from ..llm.errors import ProviderError, ProviderErrorKind
 from ..llm.schemas import RosterOutput
@@ -73,11 +74,7 @@ class RosterJobOutcome:
 
 
 def _job_range(job: Job) -> dict[str, Any]:
-    try:
-        value = json.loads(job.range_json or "{}")
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
+    return json_object(job.range_json)
 
 
 def _attempt_usage_json(raw: Any, error: Exception | None = None) -> str | None:

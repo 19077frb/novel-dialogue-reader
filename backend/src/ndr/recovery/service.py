@@ -22,6 +22,7 @@ from ..domain.enums import CredentialMode, InferenceRunState, JobKind, JobState
 from ..domain.recovery import JobRecoveryOut, RecoveryActionOut
 from ..jobs.scheduler import reconcile_stale_runs
 from ..jobs.service import job_windows
+from ..json_values import json_object
 from ..storage.models import InferenceRun, Job
 
 RECOVERY_VERSION = "recovery-1"
@@ -42,23 +43,11 @@ class StartupRecovery:
 
 
 def profile_snapshot_of(job: Job) -> dict[str, object]:
-    if not job.profile_snapshot_json:
-        return {}
-    try:
-        value = json.loads(job.profile_snapshot_json)
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
+    return json_object(job.profile_snapshot_json)
 
 
 def progress_of(job: Job) -> dict[str, object]:
-    if not job.progress_json:
-        return {}
-    try:
-        value = json.loads(job.progress_json)
-    except json.JSONDecodeError:
-        return {}
-    return value if isinstance(value, dict) else {}
+    return json_object(job.progress_json)
 
 def recovery_actions(
     state: JobState,
