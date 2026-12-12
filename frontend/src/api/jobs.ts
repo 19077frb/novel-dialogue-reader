@@ -10,6 +10,7 @@ import type {
   EstimateOut,
   InferenceOptions,
   JobDetailOut,
+  JobRunOut,
   JobRecoveryOut,
   ReadingMode,
   UsageOut,
@@ -215,12 +216,13 @@ export function pauseJob(jobId: string, signal?: AbortSignal): Promise<JobDetail
   return apiData<JobDetailOut>(`/api/jobs/${jobId}/pause`, { method: 'POST', signal })
 }
 
-export function resumeJob(jobId: string, signal?: AbortSignal): Promise<JobDetailOut> {
-  return apiData<JobDetailOut>(`/api/jobs/${jobId}/resume`, { method: 'POST', signal })
+export function resumeJob(jobId: string, expectedCalls?: number, signal?: AbortSignal): Promise<JobRunOut> {
+  const query = expectedCalls == null ? '' : `?expected_calls=${expectedCalls}`
+  return apiData<JobRunOut>(`/api/jobs/${jobId}/resume${query}`, { method: 'POST', signal })
 }
 
-export function runJobNow(jobId: string, signal?: AbortSignal): Promise<JobDetailOut> {
-  return apiData<JobDetailOut>(`/api/jobs/${jobId}/run`, { method: 'POST', signal })
+export function runJobNow(jobId: string, signal?: AbortSignal): Promise<JobRunOut> {
+  return apiData<JobRunOut>(`/api/jobs/${jobId}/run`, { method: 'POST', signal })
 }
 
 export function reconcileJob(

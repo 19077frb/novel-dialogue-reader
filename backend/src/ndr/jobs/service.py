@@ -20,7 +20,8 @@ from ..api.errors import ApiError
 from ..characters.input_view import IDENTITY_INPUT_VERSION
 from ..characters.prompt_catalog import IDENTITY_PROMPT_VERSION
 from ..config import Settings
-from ..context.budget import DEFAULT_POLICY, BudgetPolicy, estimate_tokens
+from ..context.answer_batches import BATCH_VERSION, MAX_ANSWER_TARGETS, answer_batches
+from ..context.budget import DEFAULT_POLICY, BudgetPolicy, estimate_tokens, policy_for_version
 from ..context.service import plan_range
 from ..context.window_builder import ProcessingWindow
 from ..domain.enums import (
@@ -149,10 +150,16 @@ def estimate_inference(
         policy=resolved_policy,
     )
     targets = sum(len(window.target_quote_ids) for window in plan.windows)
-    window_inputs, roster_unknown = _estimate_request_inputs(
+    groups = {
+        window.window_id: answer_batches(window, MAX_ANSWER_TARGETS)
+        if resolved_policy.full_source and output_protocol else (window,)
+        for window in plan.windows
+    }
+    batches = [batch for group in groups.values() for batch in group]
+    batch_inputs, roster_unknown = _estimate_request_inputs(
         session,
         version,
-        plan.windows,
+        batches,
         {
             "chapter_id": chapter_id,
             "end_cp": end_cp,
@@ -165,7 +172,7 @@ def estimate_inference(
             "nonperson_policy_version": "nonperson-2",
         },
     )
-    input_tokens = sum(window_inputs.values())
+    input_tokens = sum(batch_inputs.values())
     output_tokens = targets * output_tokens_per_target
     from ..llm.expression_review import REVIEW_VERSION
 
@@ -191,6 +198,11 @@ def estimate_inference(
         "输出按每条目标对白 20 token 粗估，与任务派发时的安全输出预留口径不同。",
         "后续窗口的场景状态、复核证据、格式纠错、重试和模型推理可增加用量，估算不构成消耗上限。",
     ]
+    if len(batches) > len(plan.windows):
+        notes.append(
+            f"所选范围共 {len(plan.windows)} 个窗口，首轮分 {len(batches)} 批回答，"
+            f"每批不超过 {MAX_ANSWER_TARGETS} 条。输入已计入各批重复阅读的原文。"
+        )
     if roster_unknown:
         notes.append(
             "本章尚无有效的已确认人物名册，当前只计入已知全书人物资料。"
@@ -198,11 +210,11 @@ def estimate_inference(
         )
     if evidence_review:
         notes.append(
-            f"证据复核按首次处理加每轮最多三个阶段（独立复核、分歧裁决、挑战核验）估算：每窗最多{multiplier}个规划阶段。"
+            f"证据复核按首次处理加每轮最多三个阶段（独立复核、分歧裁决、挑战核验）估算：每批最多{multiplier}个规划阶段。"
             "裁决与核验按需要执行，0轮关闭；格式纠错、限流重试、候选证据提示和模型推理用量未构成上限，实际消耗可高于估算。"
         )
         if identity_feedback_protocol:
-            notes.append("已计入每窗最多一次有证据的人物名单反馈；反馈不直接修改人物目录。")
+            notes.append("已计入每批最多一次有证据的人物名单反馈；反馈不直接修改人物目录。")
     elif max_recheck_rounds:
         notes.append(
             f"已计入最多 {max_recheck_rounds} 轮全窗口复核；"
@@ -222,22 +234,30 @@ def estimate_inference(
             select(Annotation.quote_id).where(Annotation.quote_id.in_(target_ids or [""]))
         )
     )
+    # Even after successive splits, status belongs to the original selection.
+    # Only inspect the latest job, preferring a failed batch over a saved sibling.
+    selection_id = JobWindow.window_id
+    if resolved_policy.full_source:
+        selection_id = func.substr(selection_id, 1, func.instr(selection_id + ".", ".") - 1)
     latest_windows = (
         select(
-            JobWindow.window_id,
+            selection_id.label("window_id"),
             JobWindow.state,
             Job.last_error,
             func.row_number()
             .over(
-                partition_by=JobWindow.window_id,
-                order_by=(Job.created_at.desc(), Job.id.desc()),
+                partition_by=selection_id,
+                order_by=(
+                    Job.created_at.desc(), Job.id.desc(),
+                    (JobWindow.state == JobState.FAILED).desc(),
+                ),
             )
             .label("rank"),
         )
         .join(Job, Job.id == JobWindow.job_id)
         .where(
             Job.book_version_id == version.id,
-            JobWindow.window_id.in_([window.window_id for window in plan.windows] or [""]),
+            selection_id.in_(list(groups) or [""]),
         )
         .subquery()
     )
@@ -253,9 +273,10 @@ def estimate_inference(
         window_start = min((item[0] for item in positions), default=start_cp)
         window_end = max((item[1] for item in positions), default=window_start)
         processed_count = sum(item in processed_ids for item in window.target_quote_ids)
+        group = groups[window.window_id]
         last_attempt = last_attempts.get(window.window_id)
-        completed = processed_count == len(window.target_quote_ids)
         failed = last_attempt is not None and last_attempt.state == JobState.FAILED
+        completed = processed_count == len(window.target_quote_ids)
         windows.append(
             {
                 "window_id": window.window_id,
@@ -263,8 +284,9 @@ def estimate_inference(
                 "start_cp": window_start,
                 "end_cp": window_end,
                 "target_count": len(window.target_quote_ids),
+                **({"answer_batches": len(group)} if len(group) > 1 else {}),
                 "estimated_tokens": (
-                    window_inputs[window.window_id]
+                    sum(batch_inputs[batch.window_id] for batch in group)
                     + len(window.target_quote_ids) * output_tokens_per_target
                 )
                 * multiplier,
@@ -427,17 +449,8 @@ def create_inference_job(
         auxiliary_protocol != DIAGNOSTICS_VERSION or protocol != PRODUCTION_EXPRESSION_VERSION
     ):
         raise ApiError.validation("辅助诊断隔离须选择受支持的版本与短表达协议")
-    from ..context.budget import (
-        CONTEXT_POLICY_BOUNDED_BLOCKS,
-        CONTEXT_POLICY_CHAPTER,
-        CONTEXT_POLICY_DIALOGUE_BLOCKS,
-    )
-
-    if (
-        range_payload.get("context_policy")
-        in {CONTEXT_POLICY_CHAPTER, CONTEXT_POLICY_DIALOGUE_BLOCKS, CONTEXT_POLICY_BOUNDED_BLOCKS}
-        and protocol != PRODUCTION_EXPRESSION_VERSION
-    ):
+    full_source = policy_for_version(range_payload.get("context_policy")).full_source
+    if full_source and protocol != PRODUCTION_EXPRESSION_VERSION:
         raise ApiError.validation("完整章节上下文策略须配合短表达协议")
     from ..llm.expression_review import ADJUDICATION_VERSION, REVIEW_VERSION
 
@@ -503,6 +516,9 @@ def create_inference_job(
 
     # Freeze server-owned behavior only after reuse and admission checks.
     scope = dict(range_payload)
+    scope.pop("answer_batch_version", None)
+    if full_source:
+        scope["answer_batch_version"] = BATCH_VERSION
     scope.pop("adjudication_protocol", None)
     if review_protocol and not identity_feedback_protocol:
         scope["adjudication_protocol"] = ADJUDICATION_VERSION
@@ -642,7 +658,7 @@ def _job_detail(job: Job, rows: list[JobWindow], runs: list[Any]) -> JobDetailOu
         service_error_run_id=service_failure.id if service_failure else None,
         windows=windows,
         remaining_windows=sum(
-            1 for row in rows if row.state in {JobState.QUEUED, JobState.NEEDS_RECONCILIATION}
+            1 for row in rows if row.state is not JobState.COMPLETED
         ),
         windows_total=len(rows),
         calls=len(runs),

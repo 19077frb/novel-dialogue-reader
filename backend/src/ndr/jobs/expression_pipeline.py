@@ -32,6 +32,7 @@ from ..storage.cache import fingerprint
 from ..storage.models import Annotation, InferenceRun, Job, JobWindow
 from ..storage.run_archive import decode_archive
 from ..storage.transactions import local_write_session
+from .output_recovery import output_truncated
 
 REVIEW_CACHE_VERSION = "expr-review-1"
 
@@ -303,6 +304,8 @@ def run_review_pipeline(
                             failed["message"],
                             details=failed["details"],
                         )
+                    elif isinstance(raw, dict):
+                        raw = ProviderResult(raw, receipt=record.get("provider_receipt"))
                     reused = True
                 spent = spent_tokens(session, job_id)
                 budget = _budget_of(job)
@@ -402,6 +405,7 @@ def run_review_pipeline(
                 return valid
             if (
                 not _known_call_usage(usage)
+                or output_truncated(error, raw)
                 or attempt == retry_limit
                 or error
                 and error.kind is not ProviderErrorKind.INVALID_OUTPUT

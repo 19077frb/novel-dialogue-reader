@@ -35,7 +35,12 @@ from ..domain.jobs import (
 from ..domain.recovery import JobRecoveryOut
 from ..jobs.local_finalization import settlement_progress
 from ..jobs.occupancy import guard_active_target
-from ..jobs.resumption import admit_job_resume, guard_job_resumption, refresh_roster_limits
+from ..jobs.resumption import (
+    admit_job_resume,
+    guard_call_count,
+    guard_job_resumption,
+    refresh_roster_limits,
+)
 from ..jobs.scheduler import reconcile_job, run_job
 from ..jobs.service import (
     create_inference_job,
@@ -49,7 +54,6 @@ from ..storage.models import (
     Book,
     BookVersion,
     Chapter,
-    InferenceRun,
     Job,
     JobRequestKey,
     JobWindow,
@@ -332,7 +336,8 @@ def pause_job_route(request: Request, job_id: str) -> DataEnvelope[JobDetailOut]
 
 @router.post("/{job_id}/resume", status_code=202, response_model=DataEnvelope[JobRunOut])
 def resume_job_route(
-    request: Request, job_id: str, background: BackgroundTasks
+    request: Request, job_id: str, background: BackgroundTasks,
+    expected_calls: int | None = Query(default=None, ge=0, description="防止旧重试覆盖新调用"),
 ) -> DataEnvelope[JobRunOut]:
     factory = request.app.state.session_factory
     settings = request.app.state.settings
@@ -341,6 +346,7 @@ def resume_job_route(
         job = session.get(Job, job_id)
         if job is None:
             raise ApiError.not_found("任务不存在", job_id=job_id)
+        guard_call_count(session, job, expected_calls)
         resumed = admit_job_resume(session, settings, job)
         rows = job_windows(session, job_id)
         snapshot = JobRunOut(
@@ -393,12 +399,7 @@ def reconcile_job_route(
         if job.state is not JobState.NEEDS_RECONCILIATION:
             raise ApiError(ErrorCode.RESOURCE_CONFLICT,
                            "任务已不处于结果待核对状态，请重新读取任务详情")
-        if payload.expected_calls is not None:
-            calls = session.scalar(select(func.count()).select_from(InferenceRun)
-                                   .where(InferenceRun.job_id == job.id))
-            if calls != payload.expected_calls:
-                raise ApiError(ErrorCode.RESOURCE_CONFLICT,
-                               "原任务已有新的调用记录，本次未重复操作，请刷新任务。")
+        guard_call_count(session, job, payload.expected_calls)
         if payload.action == "retry":
             guard_job_resumption(session, request.app.state.settings, job)
             if job.kind is JobKind.CHARACTER_ROSTER:

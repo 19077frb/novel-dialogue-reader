@@ -43,7 +43,9 @@ export function WindowPicker({ windows, selectedIds, onChange, disabled = false 
               onChange={(event) => onChange(event.target.checked ? [...selectedIds, id] : selectedIds.filter((item) => item !== id))}
               data-testid={`window-${id}`} />
             <span>
-              窗口 {String(window.ordinal)} · {String(window.target_count)} 句对白 · 约 {Number(window.estimated_tokens).toLocaleString()} Tokens
+              窗口 {String(window.ordinal)} · {String(window.target_count)} 句对白
+              {typeof window.answer_batches === 'number' && ` · 分 ${window.answer_batches} 批回答`}
+              {' · 约 '}{Number(window.estimated_tokens).toLocaleString()} Tokens
               <small className={window.processing_status === 'failed' ? 'status-error' : 'hint'}>
                 {window.processing_status === 'completed' ? '已完成' : window.processing_status === 'failed' ? '失败' : '未完成'}
                 {typeof window.processed_target_count === 'number' && ` · 已保存 ${window.processed_target_count}/${String(window.target_count)} 句`}
