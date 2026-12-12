@@ -1,6 +1,16 @@
 /** Display-only receipts; never used to dispatch or retry work. */
-import type { BatchTaskProgress } from '../components/BatchProcessor'
+import type { BatchProgressSnapshot, BatchTaskProgress } from '../components/BatchProcessor'
 import { readJournal, writeJournal, removeJournal } from './journal'
+
+/** Derive the range status from the persisted outcomes after the stop flag clears. */
+export function batchPhase(snapshot: BatchProgressSnapshot) {
+  if (snapshot.running) return 'running'
+  const chapters = Object.values(snapshot.chapterStates ?? {})
+  if (snapshot.tasks.some(task => task.state === 'failed') || chapters.some(chapter => chapter.state === 'failed')) return 'failed'
+  if (snapshot.stopRequested || snapshot.interrupted || chapters.some(chapter => chapter.state === 'stopped')
+    || snapshot.tasks.some(task => task.state === 'cancelled' && snapshot.chapterStates?.[task.chapterId]?.state !== 'processed')) return 'cancelled'
+  return 'completed'
+}
 
 export function saveBatchHistory(queueId: string, tasks: BatchTaskProgress[]) {
   if (JSON.stringify(readBatchHistory(queueId)) !== JSON.stringify(tasks)) {

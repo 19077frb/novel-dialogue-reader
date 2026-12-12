@@ -5,7 +5,8 @@ import type { JobDetailOut } from '../src/api/types'
 const api = vi.hoisted(() => ({ fetchBook: vi.fn(), fetchJob: vi.fn(), fetchChapters: vi.fn(), completeChapterProcessing: vi.fn(),
   createJob: vi.fn(), fetchRecentJobs: vi.fn(), fetchRoster: vi.fn(), analyzeRoster: vi.fn(), confirmRoster: vi.fn(), pauseJob: vi.fn(), waitJob: vi.fn() }))
 vi.mock('../src/api/books', () => ({ ...api, fetchProcessingStatus: vi.fn(), setChapterProcessingStatus: vi.fn() }))
-vi.mock('../src/api/jobs', () => ({ ...api, estimateRange: vi.fn(), freshIdempotencyKey: () => crypto.randomUUID() }))
+vi.mock('../src/api/jobs', async original => ({ ...await original<typeof import('../src/api/jobs')>(),
+  ...api, estimateRange: vi.fn(), freshIdempotencyKey: () => crypto.randomUUID() }))
 vi.mock('../src/api/characters', () => ({ fetchCharacterRoster: api.fetchRoster,
   analyzeCharacterRoster: api.analyzeRoster, confirmCharacterRoster: api.confirmRoster }))
 vi.mock(import('../src/processing/jobCompletion'), async original => ({
@@ -104,7 +105,8 @@ it('does not dispatch old single jobs after a book version change', async () => 
 async function seedBatch(stopRequested = false) {
   const { getProcessingPreferences } = await import('../src/processing/preferences')
   const chapter = { id: 'c1', ordinal: 0, title: '第一章', start_cp: 0, end_cp: 100, dialogue_processed: false }
-  const estimate = { total_tokens: 20, windows: [
+  const estimate = { book_id: 'b1', book_version_id: 'v1', window_count: 2, target_count: 2,
+    input_tokens: 14, output_tokens: 6, total_tokens: 20, windows: [
     { window_id: 'w1', ordinal: 1, target_count: 1, estimated_tokens: 10 },
     { window_id: 'w2', ordinal: 2, target_count: 1, estimated_tokens: 10 },
   ] }
@@ -298,4 +300,227 @@ it('serializes two tab schedulers for the same book', async () => {
   expect(order).toEqual(['first'])
   release(); await Promise.all([first, second])
   expect(order).toEqual(['first', 'finished', 'second'])
+})
+
+const batchKey = 'ndr:tasks:v1:batch:b1'
+function savedBatch() { return JSON.parse(localStorage.getItem(batchKey)!) }
+
+it('does not lose a stop during the last catalogue read of batch recovery', async () => {
+  await seedBatch()
+  let release!: () => void
+  api.fetchChapters.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]) }))
+  const { restoreBatchProcessing, requestBatchStop } = await import('../src/components/BatchProcessor')
+  const restoring = restoreBatchProcessing('b1')
+  await vi.waitUntil(() => Boolean(release))
+  requestBatchStop('b1')
+  release()
+  await restoring
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(savedBatch().snapshot.chapterStates.c1.state).toBe('stopped')
+  expect(savedBatch().snapshot.tasks.map((task: { state: string }) => task.state)).toEqual(['completed', 'completed', 'cancelled'])
+})
+
+it('reconciles received automatic work without resuming when automatic processing is disabled', async () => {
+  const saved = await seedBatch()
+  Object.assign(saved.execution, { expandable: true })
+  localStorage.setItem(batchKey, JSON.stringify(saved))
+  const { restoreBatchProcessing } = await import('../src/components/BatchProcessor')
+  await restoreBatchProcessing('b1')
+  expect(api.fetchJob).toHaveBeenCalledWith('old')
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(savedBatch().spent).toBe(30)
+  expect(savedBatch().snapshot.running).toBe(false)
+})
+
+it('respects a chapter marked complete after the browser went away', async () => {
+  const saved = await seedBatch()
+  api.fetchChapters.mockResolvedValue([{ ...saved.execution.requested[0], dialogue_processed: true, processing_status_override: true }])
+  const { restoreBatchProcessing } = await import('../src/components/BatchProcessor')
+  await restoreBatchProcessing('b1')
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(api.completeChapterProcessing).not.toHaveBeenCalled()
+  expect(savedBatch().snapshot.chapterStates.c1.state).toBe('processed')
+})
+
+it('never posts a completed window again when the old request entry is missing', async () => {
+  const saved = await seedBatch()
+  saved.snapshot.tasks[1].state = 'completed'
+  saved.snapshot.chapterStates.c1.completedWindows = 1
+  Reflect.deleteProperty(saved.requests, 'dialogue:c1:w1')
+  localStorage.setItem(batchKey, JSON.stringify(saved))
+  const { restoreBatchProcessing } = await import('../src/components/BatchProcessor')
+  await restoreBatchProcessing('b1')
+  expect(api.createJob.mock.calls.map(([input]) => input.selectedWindowIds)).toEqual([['w2']])
+  expect(api.completeChapterProcessing).toHaveBeenCalledTimes(1)
+})
+
+it.each(['single', 'batch'])('drains %s work without dispatching new windows when a previous outcome is unknown', async mode => {
+  api.fetchJob.mockResolvedValue({ ...completed('old'), state: 'NEEDS_RECONCILIATION', last_error: '请先核实原请求' })
+  if (mode === 'single') {
+    const { runSingleWorkflow } = await import('../src/processing/singleWorkflow')
+    await expect(runSingleWorkflow(single())).rejects.toThrow('核实')
+  } else {
+    await seedBatch()
+    const { restoreBatchProcessing } = await import('../src/components/BatchProcessor')
+    await restoreBatchProcessing('b1')
+    expect(savedBatch().snapshot.tasks[1]).toMatchObject({ state: 'failed', jobId: 'old', retryable: false })
+  }
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(api.completeChapterProcessing).not.toHaveBeenCalled()
+})
+
+it('keeps an acknowledged window and stops the owner without replacing its journal from a spectator', async () => {
+  await seedBatch()
+  const owner = await import('../src/components/BatchProcessor')
+  let release!: () => void
+  api.fetchJob.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(completed('old')) }))
+  const restoring = owner.restoreBatchProcessing('b1')
+  await vi.waitUntil(() => Boolean(release))
+  vi.resetModules()
+  const spectator = await import('../src/components/BatchProcessor')
+  const beforeStop = localStorage.getItem(batchKey)
+  spectator.requestBatchStop('b1')
+  expect(localStorage.getItem(batchKey)).toBe(beforeStop)
+  release()
+  await restoring
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(savedBatch().snapshot.tasks[1].state).toBe('completed')
+  expect(savedBatch().spent).toBe(30)
+})
+
+it('reads late single acknowledgements before filling even a second free slot after reload', async () => {
+  const saved = single()
+  saved.concurrency = 2
+  saved.tasks[0].job = null
+  api.fetchRecentJobs.mockImplementation(async input => input.idempotencyKey === 'old-key' ? [completed('found')] : [])
+  api.fetchJob.mockResolvedValue({ ...completed('found'), state: 'FAILED', checkpoint: { dialogue_receipts: { w1: ['returned'] } } })
+  localStorage.setItem('ndr:tasks:v1:single:b1', JSON.stringify(saved))
+  const { runSingleWorkflow } = await import('../src/processing/singleWorkflow')
+  await expect(runSingleWorkflow(saved)).rejects.toThrow('恢复已返回结果并继续')
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(api.fetchJob).toHaveBeenCalledWith('found')
+})
+
+it('keeps a failed automatic attempt and its allowance through repeated reloads until an explicit retry', async () => {
+  const saved = await seedBatch()
+  Object.assign(saved.execution, { expandable: true })
+  saved.snapshot.running = false
+  saved.snapshot.tasks[1].state = 'failed'
+  saved.snapshot.chapterStates.c1.state = 'failed'
+  localStorage.setItem(batchKey, JSON.stringify(saved))
+  api.fetchJob.mockResolvedValue({ ...completed('old'), state: 'FAILED' })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    vi.resetModules()
+    const batch = await import('../src/components/BatchProcessor')
+    const auto = await import('../src/processing/autoProcessing')
+    await batch.restoreBatchProcessing('b1')
+    await auto.scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, saved.execution.preferences)
+    expect(auto.autoMessage('b1')).toContain('上次自动处理未完成')
+    expect(batch.automaticAllowance('b1', 'v1')).toMatchObject({ blocked: true, spent: 30, totalSpent: 40 })
+    expect(batch.automaticAllowance('b1', 'v2')).toBeNull()
+    expect(api.createJob).not.toHaveBeenCalled()
+    if (attempt === 1) {
+      auto.resetAutomaticProcessing('b1')
+      expect(batch.automaticAllowance('b1', 'v1')).toMatchObject({ blocked: false, spent: 0, totalSpent: 40 })
+    }
+  }
+})
+
+it('reloads the request keys, usage and jobs last written by another tab while waiting for its lock', async () => {
+  const saved = await seedBatch()
+  const { withWorkflowLock } = await import('../src/processing/journal')
+  const { restoreBatchProcessing } = await import('../src/components/BatchProcessor')
+  let finish!: () => void
+  const owner = withWorkflowLock('processing:b1', () => new Promise<void>(resolve => { finish = resolve }))
+  await vi.waitUntil(() => Boolean(finish))
+  const waiting = restoreBatchProcessing('b1')
+  saved.requests['dialogue:c1:w1'].jobId = 'latest'
+  saved.spent = 60
+  saved.totalSpent = 90
+  saved.snapshot.revision += 1
+  localStorage.setItem(batchKey, JSON.stringify(saved))
+  api.fetchChapters.mockImplementationOnce(async () => {
+    const record = savedBatch()
+    expect(record.requests['dialogue:c1:w1'].jobId).toBe('latest')
+    expect(record.spent).toBe(70)
+    return []
+  })
+  finish()
+  await Promise.all([owner, waiting])
+  expect(api.fetchJob).not.toHaveBeenCalledWith('old')
+  expect(api.createJob).toHaveBeenCalledTimes(1)
+  expect(savedBatch().totalSpent).toBe(110)
+})
+
+it.each(['{', '{"schema":2}', '{"schema":1,"execution":{"bookId":"b1"}}'])('leaves an unreadable batch intact on startup and new admission (%s)', async raw => {
+  const { execution } = await seedBatch()
+  localStorage.setItem(batchKey, raw)
+  const batch = await import('../src/components/BatchProcessor')
+  batch.restoreSavedBatches(new Set(['b1']))
+  await expect(batch.runBatchProcessing(execution)).rejects.toThrow('记录')
+  expect(localStorage.getItem(batchKey)).toBe(raw)
+  expect(api.createJob).not.toHaveBeenCalled()
+})
+
+it('does not overwrite an interrupted range while another tab is still restoring it', async () => {
+  const { execution } = await seedBatch()
+  const before = localStorage.getItem(batchKey)
+  const batch = await import('../src/components/BatchProcessor')
+  await expect(batch.runBatchProcessing(execution)).rejects.toThrow('核实')
+  expect(localStorage.getItem(batchKey)).toBe(before)
+  expect(api.createJob).not.toHaveBeenCalled()
+})
+
+it('keeps the last automatic allowance when a new manual range starts in a fresh tab', async () => {
+  const { execution } = await seedBatch()
+  const saved = savedBatch()
+  saved.snapshot.running = false
+  saved.automatic = { versionId: 'v1', spent: 35, totalSpent: 59, unknownRuns: 0, held: ['other'], blocked: true }
+  localStorage.setItem(batchKey, JSON.stringify(saved))
+  const batch = await import('../src/components/BatchProcessor')
+  await batch.runBatchProcessing({ ...execution, plans: [] })
+  expect(savedBatch().automatic).toEqual(saved.automatic)
+  expect(batch.automaticAllowance('b1', 'v1')).toEqual(saved.automatic)
+})
+
+it('protects a damaged single range from being replaced by a new queue', async () => {
+  const raw = '{"bookId":"b1","tasks":[{"submitted":true}]}'
+  localStorage.setItem('ndr:tasks:v1:single:b1', raw)
+  const { runSingleWorkflow } = await import('../src/processing/singleWorkflow')
+  await expect(runSingleWorkflow({ ...single(), queueId: 'other' })).rejects.toThrow('记录')
+  expect(localStorage.getItem('ndr:tasks:v1:single:b1')).toBe(raw)
+  expect(api.createJob).not.toHaveBeenCalled()
+})
+
+it('does not forget an uncertain automatic call after changing manual ranges and resetting the counter', async () => {
+  const saved = await seedBatch()
+  Object.assign(saved.execution, { expandable: true })
+  localStorage.setItem(batchKey, JSON.stringify(saved))
+  api.fetchJob.mockResolvedValue({ ...completed('old'), state: 'NEEDS_RECONCILIATION' })
+  const batch = await import('../src/components/BatchProcessor')
+  await batch.restoreBatchProcessing('b1')
+  await batch.runBatchProcessing({ ...saved.execution, expandable: false, requested: [], plans: [] })
+  batch.refreshAutomaticAllowance('b1')
+  expect(batch.hasUnresolvedChapterResult('b1', 'v1', 'c1')).toBe(true)
+  expect(batch.hasUnresolvedChapterResult('b1', 'v2', 'c1')).toBe(false)
+  expect(api.createJob).not.toHaveBeenCalled()
+})
+
+it('pauses an old queued job if stop arrives after the recovery poll began', async () => {
+  await seedBatch()
+  const batch = await import('../src/components/BatchProcessor')
+  const queued = { ...completed('old'), state: 'QUEUED' }
+  api.fetchJob.mockResolvedValue(queued)
+  api.pauseJob.mockResolvedValue({ ...queued, state: 'PAUSED' })
+  api.waitJob.mockImplementationOnce(async (_, update) => {
+    batch.requestBatchStop('b1')
+    update(queued)
+    update(queued)
+    return { ...queued, state: 'PAUSED' }
+  })
+  await batch.restoreBatchProcessing('b1')
+  expect(api.pauseJob).toHaveBeenCalledTimes(1)
+  expect(api.pauseJob).toHaveBeenCalledWith('old')
+  expect(api.createJob).not.toHaveBeenCalled()
+  expect(savedBatch().snapshot.running).toBe(false)
 })
