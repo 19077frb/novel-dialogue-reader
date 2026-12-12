@@ -226,11 +226,12 @@ export function runJobNow(jobId: string, signal?: AbortSignal): Promise<JobDetai
 export function reconcileJob(
   jobId: string,
   action: 'retry' | 'keep_unknown',
+  expectedCalls?: number,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   return apiData<Record<string, unknown>>(`/api/jobs/${jobId}/reconcile`, {
     method: 'POST',
-    body: { action },
+    body: { action, expected_calls: expectedCalls },
     signal,
   })
 }

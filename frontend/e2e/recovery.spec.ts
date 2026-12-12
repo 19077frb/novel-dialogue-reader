@@ -83,7 +83,7 @@ test.describe('预算与故障恢复', () => {
     await expect(page.getByTestId('candidate-quote').first()).toBeVisible()
   })
 
-  test('提供方超时：结果未知不自动重发，可保留未知或确认重发', async ({ page }) => {
+  test('提供方超时：结果未知不自动重发，可保留未知或直接重试', async ({ page }) => {
     const profileName = '超时提供方'
     await createProfile(page, {
       name: profileName,
@@ -100,11 +100,11 @@ test.describe('预算与故障恢复', () => {
 
     await selectAllChapterWindows(page)
     await page.getByTestId('preview-run').click()
-    await expect(page.getByTestId('job-state')).toHaveText('结果未知，需确认', {
+    await expect(page.getByTestId('job-state')).toHaveText('结果未知', {
       timeout: 30_000,
     })
     await expect(page.getByTestId('recovery-summary')).toContainText('不会')
-    await expect(page.getByTestId('job-action-reconcile_retry')).toContainText('可能计费')
+    await expect(page.getByTestId('job-action-reconcile_retry')).toContainText('可能重复计费')
     await expect(page.getByTestId('job-action-reconcile_keep')).not.toContainText('可能计费')
     // 未知用量单独计数，不写 0
     await page.getByRole('button', { name: '展开调用明细', exact: true }).click()

@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..api.errors import ApiError
+from ..config import Settings
 from ..domain.characters import (
     BookCharacterOut,
     ChapterRosterOut,
@@ -32,7 +33,7 @@ from ..domain.enums import (
 from ..ingest.document import collapse_whitespace, has_chapter_body_text
 from ..ingest.query import load_canonical_text
 from ..jobs.request_keys import bind_request_key, find_request_job
-from ..jobs.service import digest_request, profile_snapshot
+from ..jobs.service import digest_request, processing_snapshot
 from ..json_values import json_string_list as _json_list
 from ..llm.prompts import build_roster_messages
 from ..llm.schemas import RosterOutput
@@ -667,6 +668,7 @@ def create_roster_job(
     chapter: Chapter,
     profile: ModelProfile,
     idempotency_key: str,
+    settings: Settings | None = None,
     max_input_tokens: int | None = None,
     inference_options: dict[str, Any] | None = None,
     allow_overwrite_manual: bool = False,
@@ -758,7 +760,7 @@ def create_roster_job(
             ensure_ascii=False,
         ),
         profile_snapshot_json=json.dumps(
-            profile_snapshot(profile, inference_options), ensure_ascii=False
+            processing_snapshot(profile, inference_options, settings), ensure_ascii=False
         ),
         budget_json=json.dumps({"max_input_tokens": max_input_tokens, **repair_budget}),
         progress_json=json.dumps({"stage": "queued", "calls": 0}, ensure_ascii=False),

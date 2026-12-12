@@ -10,15 +10,15 @@ import {
   confirmCharacterRoster,
   fetchCharacterRoster,
 } from '../api/characters'
-import { createJob, fetchJobRecovery, estimateRange, freshIdempotencyKey, pauseJob, fetchRecentJobs, dialogueStrategyDisabledReason, preflightDialogue } from '../api/jobs'
+import { createJob, fetchJobRecovery, reconcileJob, resumeJob, estimateRange, freshIdempotencyKey, pauseJob, fetchRecentJobs, dialogueStrategyDisabledReason, preflightDialogue } from '../api/jobs'
 import { outputRejected, TERMINAL_JOB_STATES, waitForJobCompletion } from '../processing/jobCompletion'
 import { accountJob } from '../processing/batchUsage'
 import type { BatchUsage } from '../processing/batchUsage'
-import { checkJobScope, recoveryHint, unknownUsageRuns } from '../processing/retrySafety'
+import { checkJobScope, dispatchBlock, recoveryHint, unknownUsageRuns } from '../processing/retrySafety'
 import { hasSingleWork } from '../processing/singleWorkflow'
 import type { ChapterOut, EstimateOut, JobDetailOut, ModelProfileOut } from '../api/types'
 import { createTaskLimiter, mapWithConcurrency, inSharedTaskPool } from '../processing/concurrency'
-import { getProcessingPreferences, inferenceOptions, useProcessingPreferences, rosterRepairOptions, estimateRosterTokens } from '../processing/preferences'
+import { getProcessingPreferences, inferenceOptions, useProcessingPreferences, rosterRepairOptions, estimateRosterTokens, withRosterLimit } from '../processing/preferences'
 import type { ProcessingPreferences } from '../processing/preferences'
 import { readJournal, writeJournal, removeJournal, withWorkflowLock, assertWorkflowOwnership } from '../processing/journal'
 import type { AnalyzeRosterInput } from '../api/characters'
@@ -38,7 +38,7 @@ function canRetryJob(job: JobDetailOut, tokenLimit: number | null): boolean {
 }
 
 function batchJobError(job: JobDetailOut, fallback: string): Error {
-  const hint = recoveryHint(job)
+  const hint = dispatchBlock(job)
   if (hint) return new BatchAbortError(hint)
   const message = job.last_error || fallback
   const serviceBlocked = Boolean(jobServiceErrorCode(job))
@@ -64,6 +64,7 @@ export interface ChapterProcessingProgress {
   error: string | null
   cancelRequested?: boolean
   pendingTasks?: number
+  reviewPending?: boolean
   // Only a new admission may supersede the previous manual display override.
   manualStatusCleared?: boolean
 }
@@ -118,9 +119,12 @@ const retryStopGenerations = new Map<string, number>()
 const chapterRetryStops = new Map<string, number>()
 const batchExecutions = new Map<string, BatchRuntime>()
 const chapterStopRequests = new Map<string, Set<string>>()
+type RetryAction = { jobId: string; calls: number; action: 'retry' | 'resume'; paid: boolean }
+type RetryActions = Map<string, RetryAction>
+
 const expandableBatches = new Map<string, {
   versionId: string; automatic: boolean; append: (plans: ChapterPlan[]) => number
-  retry: (plan: ChapterPlan) => void; cancel: (chapterId: string) => void
+  retry: (plan: ChapterPlan, actions: RetryActions) => void; cancel: (chapterId: string) => void
 }>()
 const restoringBatches = new Set<string>()
 const drainingBatches = new Set<string>()
@@ -195,6 +199,11 @@ function loadBatch(saved: SavedBatch) {
   return runtime
 }
 
+function pendingReview(job: JobDetailOut, windowId: string | null) {
+  return job.state === 'NEEDS_RECONCILIATION' && !!windowId
+    && job.windows?.some(window => window.window_id === windowId && window.state === 'COMPLETED')
+}
+
 async function reconcileBatchRequests(runtime: BatchRuntime, snapshot: BatchProgressSnapshot) {
   const { bookId, bookVersionId, preferences } = runtime.execution
   let blocked: string | null = null
@@ -220,7 +229,8 @@ async function reconcileBatchRequests(runtime: BatchRuntime, snapshot: BatchProg
     }
     await observeServiceJob(preferences.profileId, job)
     accountJob(runtime, job)
-    const hint = recoveryHint(job)
+    if (pendingReview(job, task.windowId)) updateChapterProgress(bookId, task.chapterId, { reviewPending: true })
+    const hint = dispatchBlock(job)
     blocked ??= hint
     const cancelled = batchShouldStop(bookId, false) || chapterShouldStop(bookId, task.chapterId)
     const state = job.state === 'COMPLETED' ? 'completed' : cancelled && job.state === 'PAUSED' && !hint ? 'cancelled' : 'failed'
@@ -253,7 +263,8 @@ function reconcileCatalogue(runtime: BatchRuntime, chapters: ChapterOut[]) {
     const chapter = byId.get(plan.chapter.id)
     if (!chapter) continue
     plan.chapter = chapter
-    if (chapter.dialogue_processed && (!forceReprocess || chapter.processing_status_override === true)) completed.add(chapter.id)
+    if (chapter.processing_status_override === true || (chapter.dialogue_processed && !forceReprocess
+      && !current.chapterStates[chapter.id]?.reviewPending)) completed.add(chapter.id)
   }
   const chapterStates = { ...current.chapterStates }
   const failed = new Set(current.tasks.filter(task => task.state === 'failed').map(task => task.chapterId))
@@ -333,12 +344,34 @@ export function restoreSavedBatches(existingBookIds: ReadonlySet<string>) {
   }
 }
 
-async function submitBatchRequest(bookId: string, taskId: string, type: 'roster' | 'dialogue', input: AnalyzeRosterInput | CreateJobInput,
+async function submitBatchRequest(bookId: string, taskId: string, actions: RetryActions, type: 'roster' | 'dialogue', input: AnalyzeRosterInput | CreateJobInput,
   beforeCreate?: () => Promise<void>, assertCanCreate?: () => void): Promise<JobDetailOut> {
   const requests = batchExecutions.get(bookId)!.requests
   const previous = requests[taskId]
   const saved = previous ?? (requests[taskId] = { type, input })
   persistBatch(bookId) // Write before POST, including its stable request key and budget.
+  const retry = actions.get(taskId)
+  if (retry) {
+    // Consume this click before any asynchronous work. A restored tab only
+    // sees the original job ID, even if the acknowledgement is lost.
+    actions.delete(taskId)
+    if (retry.jobId !== saved.jobId) throw new BatchAbortError('原任务已变化，本次未重试。')
+    if (beforeCreate && retry.paid) await beforeCreate()
+    const submit = async () => {
+      assertCanCreate?.()
+      if (retry.action === 'resume') return resumeJob(retry.jobId)
+      await reconcileJob(retry.jobId, 'retry', retry.calls)
+      return fetchJob(retry.jobId)
+    }
+    try {
+      return await (retry.paid ? submitServiceJob(saved.input.profileId ?? '', submit) : submit())
+    } catch (error) {
+      // There is no safe way to repeat a lost reconcile POST. Keep the
+      // receipt, drain the rest of the pool, and read it on the next click.
+      if (isBatchAbortError(error)) throw error
+      throw new BatchAbortError(error instanceof Error ? error.message : '未收到重试结果，请检查原任务。')
+    }
+  }
   if (saved.jobId) return fetchJob(saved.jobId)
   if (type === 'roster' && previous) {
     const existing = (await fetchRecentJobs({ bookId, versionId: saved.input.bookVersionId ?? undefined,
@@ -371,6 +404,11 @@ function chapterShouldStop(bookId: string, chapterId: string) {
 export function hasChapterQueueWork(bookId: string, chapterId: string) {
   return expandableBatches.has(bookId) && (batchSnapshots.get(bookId)?.tasks ?? [])
     .some(task => task.chapterId === chapterId && ['queued', 'running'].includes(task.state))
+}
+
+export function isAutomaticBatch(bookId: string, versionId?: string | null) {
+  const execution = batchExecutions.get(bookId)?.execution
+  return !!execution?.expandable && execution.bookVersionId === versionId
 }
 
 export function hasUnresolvedChapterResult(bookId: string, versionId: string, chapterId: string) {
@@ -438,10 +476,17 @@ function assertRetryOwner(bookId: string, runtime: BatchRuntime) {
   }
 }
 
-/** Detail-page reconciliation changes backend state, not the browser's saved retry flags. */
-async function refreshChapterRetryState(bookId: string, chapterId: string) {
-  const saved = batchExecutions.get(bookId)
-  if (!saved) return
+/** Only a verified, single target can be resumed from a batch button. */
+function matchesRetryTarget(job: JobDetailOut, task: BatchTaskProgress) {
+  if (!Number.isInteger(job.calls) || job.range?.chapter_id !== task.chapterId) return false
+  if (task.type === 'roster') return job.kind === 'CHARACTER_ROSTER'
+  const ids = job.range.selected_window_ids
+  return job.kind === 'INFERENCE' && Array.isArray(ids) && ids.length === 1 && ids[0] === task.windowId
+}
+
+async function refreshChapterRetryState(bookId: string, chapterId: string, selectedId?: string) {
+  const saved = batchExecutions.get(bookId)!
+  const actions: RetryActions = new Map()
   const tasks = (batchSnapshots.get(bookId)?.tasks ?? []).filter(task => task.chapterId === chapterId && ['failed', 'cancelled'].includes(task.state))
   const results = await mapWithConcurrency(tasks, 4, async task => {
     const request = saved.requests[task.id]
@@ -451,10 +496,26 @@ async function refreshChapterRetryState(bookId: string, chapterId: string) {
       versionId: saved.execution.bookVersionId, idempotencyKey: request!.input.idempotencyKey, limit: 1 }))[0]
     if (job) checkJobScope(job, bookId, saved.execution.bookVersionId)
     let hint = job && recoveryHint(job)
-    if (job?.kind === 'CHARACTER_ROSTER' && ['FAILED', 'PAUSED', 'PARTIAL', 'NEEDS_RECONCILIATION'].includes(job.state) && !outputRejected(job)) {
-      const recovery = await fetchJobRecovery(job.id)
-      if (recovery.actions?.some(action => action.action === 'resume' && !action.paid)) {
-        hint = `已有返回，请先在任务详情选择“恢复已返回的人物结果”（${job.id}）。`
+    if (job && (hint || job.kind === 'CHARACTER_ROSTER' && ['FAILED', 'PAUSED', 'PARTIAL'].includes(job.state) && !outputRejected(job))) {
+      const selected = !selectedId || selectedId === task.id
+      const matches = request && request.type === task.type && (!request.jobId || request.jobId === job.id)
+        && job.book_id === bookId && job.book_version_id === saved.execution.bookVersionId && matchesRetryTarget(job, task)
+      if (matches || job.kind === 'CHARACTER_ROSTER') {
+        const { actions: options } = await fetchJobRecovery(job.id)
+        const option = options?.find(item => item.action === 'resume')
+          ?? options?.find(item => item.action === 'reconcile_retry')
+        if (option) {
+          hint = option.action === 'resume' ? '重试时会先恢复原任务已返回的结果。' : hint
+          if (selected && matches) {
+            actions.set(task.id, { jobId: job.id, calls: job.calls,
+              action: option.action === 'resume' ? 'resume' : 'retry', paid: option.paid })
+          }
+        } else if (job.checkpoint?.superseded_by) {
+          hint = '本章已有新的人物任务，请查看新任务。'
+        }
+      }
+      if (selected && job.state === 'NEEDS_RECONCILIATION' && !matches) {
+        hint = '原任务范围不明确，请在任务详情核对章节和窗口。'
       }
     }
     return { task, job, verified: true, hint }
@@ -494,7 +555,10 @@ async function refreshChapterRetryState(bookId: string, chapterId: string) {
       recordCompletedWindow(bookId, chapterId)
     }
   }
-  return results.find(({ task, job }) => task.type === 'roster' && job?.state === 'COMPLETED')?.job?.id
+  const returnedRosterId = results.find(({ task, job }) => task.type === 'roster' && job?.state === 'COMPLETED')?.job?.id
+  const pendingReviews = new Set(results.filter(({ job, task }) => job && pendingReview(job, task.windowId))
+    .map(({ task }) => task.windowId))
+  return { actions, returnedRosterId, pendingReviews }
 }
 
 export function canAppendAutomaticProcessing(bookId: string, versionId: string) {
@@ -585,13 +649,16 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
   let task = batchSnapshots.get(bookId)?.tasks.find(item => item.id === taskId)
   if (!saved || !task) throw new Error('此任务不能直接重试，请先查看任务详情并确认后台请求已结束。')
   assertServiceAvailable(saved.execution.preferences.profileId)
-  const returnedRosterId = await refreshChapterRetryState(bookId, task.chapterId)
+  const { actions, returnedRosterId, pendingReviews } = await refreshChapterRetryState(bookId, task.chapterId, wholeChapter ? undefined : taskId)
   task = batchSnapshots.get(bookId)?.tasks.find(item => item.id === taskId)
   if (!task) throw new Error('任务记录已清除，请重新读取。')
   const chapterTasksNow = batchSnapshots.get(bookId)?.tasks.filter(item => item.chapterId === task!.chapterId) ?? []
   if (wholeChapter && chapterTasksNow.some(item => ['queued', 'running'].includes(item.state))) throw new Error('请等待本章任务安全收尾后再重试。')
-  const blocked = (wholeChapter ? chapterTasksNow : [task]).find(item => item.state === 'failed' && !item.retryable)
+  const blocked = (wholeChapter ? chapterTasksNow : [task]).find(item => item.state === 'failed' && !item.retryable && !actions.has(item.id))
   if (blocked) throw new Error(blocked.error || '此任务不能直接重试，请先查看任务详情并确认后台请求已结束。')
+  if (saved.execution.preferences.tokenLimit !== null && saved.unknownRuns && actions.size) {
+    throw new Error('原请求用量未知，无法可靠沿用累计额度。请核对费用后在任务详情重试原任务。')
+  }
   if (!wholeChapter && task.state === 'completed') return {}
   if (!wholeChapter && task.state !== 'failed') throw new Error('此任务不能直接重试，请先查看任务详情并确认后台请求已结束。')
   if ((chapterRetryStops.get(`${bookId}:${task.chapterId}`) ?? 0) !== chapterStopGeneration) throw new Error('已取消本章重试，未调用模型。')
@@ -614,7 +681,7 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
     if ((retryStopGenerations.get(bookId) ?? 0) !== stopGeneration) throw new Error('已停止准备重试，未调用模型。')
     assertRetryOwner(bookId, saved)
     const forceReprocess = saved.execution.forceReprocess ?? false
-    if (chapter.dialogue_processed && (!forceReprocess || chapter.processing_status_override === true)) {
+    if (chapter.processing_status_override === true || (chapter.dialogue_processed && !forceReprocess && !pendingReviews.size)) {
       reconcileCompletedChapter(bookId, chapter.id)
       saved.execution.onFinished?.(); return {}
     }
@@ -627,7 +694,8 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
       .map(item => item.windowId))
     if (!forceReprocess) {
       for (const window of windows) {
-        if (window.processing_status === 'completed') completedIds.add(String(window.window_id))
+        const id = String(window.window_id)
+        if (window.processing_status === 'completed' && !pendingReviews.has(id)) completedIds.add(id)
       }
     }
     const selected = windows.filter(window => !completedIds.has(String(window.window_id))
@@ -640,7 +708,7 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
     const plan: ChapterPlan = { chapter, returnedRosterId,
       estimate: { ...estimate, windows: selected }, totalWindows: windows.length,
       completedWindows: windows.filter(window => completedIds.has(String(window.window_id))).length,
-      reuseRoster: Boolean(wholeChapter || task.type === 'dialogue' || returnedRosterId)
+      reuseRoster: !actions.has(`roster:${chapter.id}`) && Boolean(wholeChapter || task.type === 'dialogue' || returnedRosterId)
         && (await fetchCharacterRoster(bookId, chapter.id, saved.execution.bookVersionId)).status === 'CONFIRMED' }
     if (!wholeChapter && task.type === 'dialogue' && !plan.reuseRoster) throw new Error('请先确认本章人物，再重试对白窗口。')
     // The old pool may have drained during the read-only checks.
@@ -657,7 +725,7 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
     }
     if (controller) {
       if (batchShouldStop(bookId, false)) throw new Error('队列正在停止，请等待收尾。')
-      controller.retry(plan)
+      controller.retry(plan, actions)
       return {}
     } else {
       chapterStopRequests.get(bookId)?.delete(chapter.id)
@@ -673,7 +741,7 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
         return runBatchInternal({ ...latest.execution, requested: [chapter], plans: [plan],
           chapterFilter: normalizeChapterFilter(latest.execution.chapterFilter ?? getGeneralSettings()),
           forceReprocess, initialSpent: latest.spent, initialTotalSpent: latest.totalSpent,
-          initialUnknownRuns: latest.unknownRuns, retryTaskId: wholeChapter ? `roster:${chapter.id}` : taskId, onPoolReady: ready })
+          initialUnknownRuns: latest.unknownRuns, retryTaskId: wholeChapter ? `roster:${chapter.id}` : taskId, onPoolReady: ready }, actions)
       })
       // Wait for cross-tab ownership and pool installation, not model completion.
       await Promise.race([poolReady, completion])
@@ -684,7 +752,9 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
   }
 }
 
-export function BatchRetryControls({ bookId, taskId, expectedRangeId }: { bookId: string; taskId?: string; expectedRangeId?: string }) {
+export function BatchRetryControls({ bookId, taskId, expectedRangeId, chapterRetry = false }: {
+  bookId: string; taskId?: string; expectedRangeId?: string; chapterRetry?: boolean
+}) {
   const progress = useBatchProgress(bookId)
   const serviceBlocks = useServiceBlocks()
   const serviceBlock = serviceBlocks.find(block => block.profileId === batchExecutions.get(bookId)?.execution.preferences.profileId)
@@ -698,15 +768,16 @@ export function BatchRetryControls({ bookId, taskId, expectedRangeId }: { bookId
     {tasks.map(task => <button key={task.id} type="button" disabled={busy[task.id] || progress.stopRequested || Boolean(serviceBlock)}
       title={busy[task.id] ? '本窗口正在准备重试，请等待加入队列。' : progress.stopRequested ? '队列正在停止，请等待请求收尾后再重试。' : serviceBlock ? serviceBlockReason(serviceBlock) : task.state === 'cancelled'
         ? '仅补做本章原范围内失败或已停止的任务，保留已完成窗口，可能产生模型费用。'
-        : '加入重试队列，有空闲并发位置时立即处理，可能产生模型费用。'}
-      onClick={() => { setBusy(current => ({ ...current, [task.id]: true })); setError(null); void retryBatchTask(bookId, task.id, task.state === 'cancelled', expectedRangeId)
+        : '优先恢复已有结果。原请求结果未知时会直接重发，可能重复计费。'}
+      onClick={() => { setBusy(current => ({ ...current, [task.id]: true })); setError(null); void retryBatchTask(bookId, task.id, chapterRetry || task.state === 'cancelled', expectedRangeId)
         .catch(reason => setError(reason instanceof Error ? reason.message : '重试失败'))
         .finally(() => setBusy(current => ({ ...current, [task.id]: false }))) }}>
-      {busy[task.id] ? '准备重试…' : task.state === 'cancelled' ? '补做本章未完成任务（可能计费）' : `重试${task.type === 'roster' ? '人物识别' : task.windowLabel}`}{!taskId && `（${task.chapterTitle}）`}
+      {busy[task.id] ? '准备重试…' : chapterRetry ? `重试「${task.chapterTitle}」未完成任务`
+        : task.state === 'cancelled' ? '补做本章未完成任务（可能计费）' : `重试${task.type === 'roster' ? '人物识别' : task.windowLabel}`}{!taskId && `（${task.chapterTitle}）`}
     </button>)}
     {error && <p className="status-error" role="alert">{error}</p>}
     {serviceBlock && <p className="hint">{serviceBlockReason(serviceBlock)} <Link className="ndr-button" to="/tasks">前往任务队列</Link></p>}
-    {!taskId && <p className="hint">重试会先核实原任务状态，确认结束后使用原模型配置和剩余额度补齐失败任务。已用额度继续累计，成功窗口直接复用结果。</p>}
+    <p className="hint">点击重试会复用已完成的结果。原请求结果未知时会直接重发，可能重复计费。</p>
   </div>
 }
 
@@ -1085,7 +1156,8 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
   forceReprocess = false, initialSpent = 0, initialTotalSpent = initialSpent, initialUnknownRuns = 0,
   onUsage, onProgress = () => undefined,
   onError = () => undefined, onTokenLimit = () => undefined, onFinished = () => undefined, retryTaskId,
-  expandable = false, restoring = false, chapterFilter = defaultChapterFilter(), onPoolReady = () => undefined }: BatchExecution) {
+  expandable = false, restoring = false, chapterFilter = defaultChapterFilter(), onPoolReady = () => undefined }: BatchExecution,
+  actions: RetryActions = new Map()) {
   if (isBatchRunning(bookId) && !restoring) throw new Error('本书已有批量任务运行，请先等待或停止。')
   const restoredSnapshot = restoring ? batchSnapshots.get(bookId) : undefined
   const previous = batchExecutions.get(bookId)
@@ -1106,7 +1178,9 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
   const prepareRequests = (plan: ChapterPlan) => {
     const ids = (plan.estimate.windows ?? []).map(window => `dialogue:${plan.chapter.id}:${String(window.window_id)}`)
     if (!plan.reuseRoster && !plan.returnedRosterId) ids.push(`roster:${plan.chapter.id}`)
-    for (const id of ids) if (savedExecution.requests[id]?.jobId) delete savedExecution.requests[id]
+    for (const id of ids) {
+      if (!actions.has(id) && savedExecution.requests[id]?.jobId) delete savedExecution.requests[id]
+    }
   }
   if (retryTaskId && !restoring) plans.forEach(prepareRequests)
   batchExecutions.set(bookId, savedExecution)
@@ -1117,7 +1191,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
   const stopRef = { current: false }
     const selectedPlans: ChapterPlan[] = plans.filter(({ chapter }) => !chapterFilterReason(chapter, chapterFilter)
       && restoredSnapshot?.chapterStates[chapter.id]?.state !== 'processed'
-      && (forceReprocess || !chapter.dialogue_processed)).map(plan => ({ ...plan,
+      && (forceReprocess || !chapter.dialogue_processed || retryTaskId && !restoring)).map(plan => ({ ...plan,
       cancelled: plan.cancelled || Boolean(restoredSnapshot?.stopRequested) || restoredSnapshot?.chapterStates[plan.chapter.id]?.state === 'stopped' || restoredSnapshot?.chapterStates[plan.chapter.id]?.cancelRequested }))
     selectedPlans.forEach(plan => chapterStopRequests.get(bookId)?.delete(plan.chapter.id))
     let tokenLimit = positiveIntegerOrNull(tokenLimitText)
@@ -1221,7 +1295,8 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
         failedChapterIds.delete(chapterId)
         wakeQueue?.()
       },
-      retry: plan => {
+      retry: (plan, additional) => {
+        additional.forEach((action, id) => actions.set(id, action))
         prepareRequests(plan)
         chapterStopRequests.get(bookId)?.delete(plan.chapter.id)
         failedChapterIds.delete(plan.chapter.id)
@@ -1330,11 +1405,18 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
         if (batchShouldStop(bookId, stopRef.current)) throw new Error('批量处理已停止')
         synchronizeUsage()
         if (tokenLimit !== null && unknownRuns > 0) throw new BatchAbortError('模型用量仍未知，无法可靠执行 Token 上限')
-        const existing = Boolean(taskId && savedExecution.requests[taskId]?.jobId)
+        const retry = taskId ? actions.get(taskId) : undefined
+        const request = taskId ? savedExecution.requests[taskId] : undefined
+        const existing = Boolean(request?.jobId && !retry?.paid)
         if (!existing) checkBudgetReminder()
         const available = tokenLimit === null ? null : tokenLimit - spent - reserved
         if (!existing && available !== null && available <= 0) {
           throw new BatchAbortError('已达到本次 Token 使用上限')
+        }
+        if (retry?.paid && request && available !== null) {
+          const original = 'budget' in request.input ? request.input.budget.maxInputTokens : request.input.maxInputTokens
+          if (original == null || original > available) throw new BatchAbortError('剩余额度不足以按原任务上限重试。')
+          reserveEstimate = original
         }
         // 用启动前的本地估算预留额度；所有在途任务的预留之和不会超过
         // 当前批次剩余额度，完成后再按提供方返回的实测用量结算。
@@ -1429,7 +1511,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
         let retryable = false
         try {
           const rosterJob = await waitForChapterJob(bookId, plan, taskId,
-            plan.returnedRosterId ? fetchJob(plan.returnedRosterId) : submitBatchRequest(bookId, taskId, 'roster', {
+            plan.returnedRosterId ? fetchJob(plan.returnedRosterId) : submitBatchRequest(bookId, taskId, actions, 'roster', {
               ...rosterRepairOptions(preferences),
               bookVersionId,
               profileId,
@@ -1537,7 +1619,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
           let retryable = false
           try {
             const dialogueJob = await waitForChapterJob(bookId, plan, taskId,
-              submitBatchRequest(bookId, taskId, 'dialogue', {
+              submitBatchRequest(bookId, taskId, actions, 'dialogue', {
                 bookId,
                 mode: 'process',
                 bookVersionId,
@@ -1554,8 +1636,11 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
                   'batch-dialogue-window',
                   `${bookId}:${chapter.id}:${windowId}:${profileId}:${maxRecheckRounds}`,
                 ),
+              }, undefined, () => {
+                if (plan.cancelled || batchShouldStop(bookId, stopRef.current)) throw new BatchAbortError('处理已停止，未调用模型。')
               }),
             )
+            if (pendingReview(dialogueJob, windowId)) updateChapterProgress(bookId, chapter.id, { reviewPending: true })
             retryable = canRetryJob(dialogueJob, tokenLimit)
             recordUsage(dialogueJob, '对白处理')
             if (plan.cancelled) {
@@ -1767,13 +1852,14 @@ function BatchForm({ bookId, bookVersionId, chapters, profiles, initialChapterId
   const [startId, setStartId] = useState('')
   const [endId, setEndId] = useState('')
   const [forceReprocess, setForceReprocess] = useState(false)
-  const [preferences, setPreferences] = useProcessingPreferences()
+  const [stored, setPreferences] = useProcessingPreferences()
   const [settings] = useGeneralSettings()
   const [draft, setDraft] = useState<BatchDraft>()
   const [previousFinish, setPreviousFinish] = useState<number | null>(null)
   const pending = useRef<AbortController | null>(null)
-  const { profileId, maxRecheckRounds, maxFormatRetries, concurrency, tokenLimit } = preferences
+  const { profileId, maxRecheckRounds, maxFormatRetries, concurrency, tokenLimit } = stored
   const profile = profiles.find(candidate => candidate.id === profileId)
+  const preferences = useMemo(() => withRosterLimit(stored, profile), [stored, profile])
   const strategyReason = dialogueStrategyDisabledReason(preferences.dialogueStrategy, maxRecheckRounds)
 
   const firstId = startId || chapters.find(chapter => chapter.id === initialChapterId)?.id || chapters[0]?.id || ''
@@ -1855,7 +1941,7 @@ function BatchForm({ bookId, bookVersionId, chapters, profiles, initialChapterId
     setPreviousFinish(batchProgress.finishedAt)
     // Storage events from another tab can arrive after this click.
     const latest = getGeneralSettings()
-    if (getProcessingPreferences() !== preferences || latest.allowOverwriteManualCharacters !== settings.allowOverwriteManualCharacters
+    if (getProcessingPreferences() !== stored || latest.allowOverwriteManualCharacters !== settings.allowOverwriteManualCharacters
       || JSON.stringify(normalizeChapterFilter(latest)) !== JSON.stringify(chapterFilter)) {
       setDraft({ key, phase: 'error', message: '处理配置已改变，请使用当前配置重新估算。' })
       return

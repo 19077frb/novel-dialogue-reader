@@ -60,7 +60,7 @@ interface SingleWindowTask {
 const SINGLE_TASK_LABELS: Record<string, string> = {
   QUEUED: '排队中', RUNNING: '处理中', PAUSING: '正在停止', PAUSED: '已停止',
   COMPLETED: '已完成', FAILED: '失败', BUDGET_EXHAUSTED: '额度耗尽',
-  PARTIAL: '部分完成', NEEDS_RECONCILIATION: '需要确认调用结果',
+  PARTIAL: '部分完成', NEEDS_RECONCILIATION: '结果未知',
 }
 
 // 处理只生成一套完整标注；初读/重读仅由阅读页在展示投影时切换。

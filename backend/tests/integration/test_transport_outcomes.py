@@ -122,7 +122,7 @@ def test_server_failure_is_not_retried_and_error_receipt_can_restore_without_net
 
 @pytest.mark.parametrize("kind", [ProviderErrorKind.TIMEOUT, ProviderErrorKind.UNKNOWN_OUTCOME])
 def test_legacy_optional_review_unknown_keeps_primary_and_stops_without_resending(
-    fake_provider_client, kind,
+    fake_provider_client, kind, monkeypatch,
 ):
     from integration.test_recheck_routing_jobs import _create_job, _import, _profile
 
@@ -151,3 +151,14 @@ def test_legacy_optional_review_unknown_keeps_primary_and_stops_without_resendin
         assert sum(run.state is InferenceRunState.UNKNOWN_OUTCOME for run in runs) == 1
         assert _spent_tokens(runs)["unknown_runs"] == 1
         assert "请求结果未知" in session.get(Job, job["id"]).last_error
+
+    # An explicit retry must run only the missing review, not relabel the primary.
+    path = f"/api/jobs/{job['id']}"
+    assert client.get(path).json()["data"]["windows"][0]["state"] == "COMPLETED"
+    retry = FakeProviderAdapter(usage={"total_tokens": 30})
+    monkeypatch.setattr(scheduler, "_build_adapter", lambda *_, **__: retry)
+    result = client.post(f"{path}/reconcile", json={"action": "retry", "expected_calls": 2})
+    assert result.status_code == 200
+    assert client.get(path).json()["data"]["state"] == "COMPLETED"
+    assert len(retry.calls) == 1
+    assert retry.calls[0]["payload"]["messages"] == adapter.calls[1]["payload"]["messages"]

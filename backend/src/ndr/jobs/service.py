@@ -369,6 +369,32 @@ def profile_snapshot(
     }
 
 
+def processing_snapshot(
+    profile: ModelProfile | None,
+    inference_options: dict[str, Any] | None,
+    settings: Settings | None,
+) -> dict[str, Any] | None:
+    """为人物和对白请求补齐思考所需的默认余量，保留用户逐项设置。"""
+    snapshot = profile_snapshot(profile, inference_options)
+    if snapshot and uses_flash_thinking(snapshot):
+        params = snapshot["params"]
+        params.setdefault("max_tokens", 32000)
+        if settings is None or "llm_timeout_seconds" not in settings.model_fields_set:
+            params.setdefault("timeout_seconds", 300)
+    return snapshot
+
+
+def uses_flash_thinking(snapshot: dict[str, Any]) -> bool:
+    if (snapshot.get("protocol") != "chat-completions-compatible"
+            or str(snapshot.get("base_url", "")).rstrip("/") not in {
+                "https://api.deepseek.com", "https://api.deepseek.com/v1",
+            }
+            or snapshot.get("model") not in {"deepseek-flash", "deepseek-v4-flash"}):
+        return False
+    thinking = (snapshot.get("params") or {}).get("thinking")
+    return not isinstance(thinking, dict) or thinking.get("type") != "disabled"
+
+
 def create_inference_job(
     session: Session,
     *,
@@ -429,7 +455,7 @@ def create_inference_job(
         or int(budget.get("max_recheck_rounds") or 0) < 1
     ):
         raise ApiError.validation("人物名单反馈须配合短表达证据复核并设置至少一轮复核")
-    snapshot = profile_snapshot(profile, inference_options)
+    snapshot = processing_snapshot(profile, inference_options, settings)
     request_payload = {
         "kind": kind.value,
         "book_id": book.id,

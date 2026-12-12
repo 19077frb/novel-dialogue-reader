@@ -67,6 +67,7 @@ function VolumeProgressSummary({ volume, chapters, progressOf }: {
 
 function progressLabel(progress: ChapterProcessingProgress): string {
   if (progress.cancelRequested) return '正在取消，等待请求收尾…'
+  if (progress.reviewPending && progress.state === 'failed') return '对白已保存，复核未完成'
   if (progress.state === 'dialogue') {
     return `${STATE_LABELS.dialogue} ${progress.completedWindows}/${progress.totalWindows}`
   }
@@ -165,7 +166,7 @@ function ChapterNavigationContent({ bookId, chapters, toc, activeChapterId, onSe
     return manualStatus
       ? { state: chapter.processing_status_override ? 'processed' as const : 'unprocessed' as const,
         completedWindows: 0, totalWindows: 0, error: null }
-      : chapter.dialogue_processed && !recorded?.cancelRequested && !(recorded?.pendingTasks ?? 0)
+      : chapter.dialogue_processed && !recorded?.reviewPending && !recorded?.cancelRequested && !(recorded?.pendingTasks ?? 0)
       && !['queued', 'roster', 'dialogue'].includes(recorded?.state ?? '')
       ? { state: 'processed' as const, completedWindows: recorded?.totalWindows ?? 0, totalWindows: recorded?.totalWindows ?? 0, error: null }
       : recorded ?? {
@@ -209,7 +210,7 @@ function ChapterNavigationContent({ bookId, chapters, toc, activeChapterId, onSe
                 </button>
                 {bookId && (cancellable || retryable) && <button type="button"
                   className={`ndr-chapter-action${cancellable ? ' ndr-danger' : ''}`}
-                  title={progress.cancelRequested ? '正在取消本章，请等待在途请求收尾。' : busy[chapter.id] ? '正在提交本章操作，请等待完成后再重试或取消。' : label}
+                  title={progress.cancelRequested ? '正在取消本章，请等待在途请求收尾。' : busy[chapter.id] ? '正在提交本章操作，请等待完成后再重试或取消。' : cancellable ? label : `${label}，结果未知时可能重复计费`}
                   aria-label={label} disabled={busy[chapter.id] || progress.cancelRequested}
                   onClick={() => act(chapter, Boolean(cancellable))}>
                   {cancellable ? <X size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />}
@@ -250,6 +251,8 @@ function ChapterNavigationContent({ bookId, chapters, toc, activeChapterId, onSe
     <nav className="ndr-chapter-nav" aria-label="章节导航">
       {error && <p className="status-error" role="alert">{error}</p>}
       {canToggle && <p className="hint">双击切换未处理/已完成，并撤销本章旧队列；未处理章节可重新自动入队。</p>}
+      {bookId && Object.values(processingStates).some(progress => ['failed', 'stopped'].includes(progress.state))
+        && <p className="hint">点击章节旁的重试按钮补做未完成任务。原请求结果未知时会直接重发，可能重复计费。</p>}
       {chapters.length === 0 ? (
         <p className="hint">这本书还没有章节。</p>
       ) : (

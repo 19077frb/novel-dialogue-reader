@@ -10,11 +10,13 @@ from ..api.errors import ApiError
 from ..config import Settings
 from ..domain.enums import ErrorCode, JobKind, JobState
 from ..storage.models import Job
+from . import roster_receipts
 from .dialogue_lifecycle import DIALOGUE_KINDS, dialogue_job_is_active
 from .local_finalization import settlement_pending
 from .occupancy import guard_active_target
 from .output_recovery import output_rejected
 from .roster import roster_job_is_active
+from .service import processing_snapshot, profile_for_job, uses_flash_thinking
 
 
 def guard_job_resumption(session: Session, settings: Settings, job: Job) -> None:
@@ -45,6 +47,31 @@ def guard_job_resumption(session: Session, settings: Settings, job: Job) -> None
         )
 
 
+def refresh_roster_limits(session: Session, settings: Settings, job: Job) -> None:
+    """Only a fresh, one-shot Flash attempt may pick up corrected time/output limits."""
+    if json.loads(job.range_json or "{}").get("roster_repair_protocol"):
+        return
+    frozen = json.loads(job.profile_snapshot_json or "{}")
+    if not uses_flash_thinking(frozen) or roster_receipts.has_returned_result(session, job):
+        return
+    current = processing_snapshot(
+        profile_for_job(session, job), frozen.get("inference_options"), settings,
+    )
+    if not current or any(frozen.get(k) != current.get(k) for k in (
+        "profile_id", "protocol", "base_url", "model", "credential_mode",
+    )):
+        return
+    limits = {"max_tokens", "timeout_seconds"}
+
+    def other_params(snapshot):
+        return {k: v for k, v in snapshot["params"].items() if k not in limits}
+
+    if other_params(frozen) == other_params(current):
+        # Prior runs keep their own immutable snapshots and receipts.
+        frozen["params"] = current["params"]
+        job.profile_snapshot_json = json.dumps(frozen, ensure_ascii=False)
+
+
 def admit_job_resume(session: Session, settings: Settings, job: Job) -> bool:
     """Return whether this transaction actually resumes the task for dispatch."""
     checkpoint = json.loads(job.checkpoint_json or "{}")
@@ -69,11 +96,9 @@ def admit_job_resume(session: Session, settings: Settings, job: Job) -> bool:
         JobState.FAILED, JobState.NEEDS_RECONCILIATION, JobState.PAUSED,
         JobState.PARTIAL, JobState.BUDGET_EXHAUSTED,
     }:
-        from .roster_receipts import has_returned_result
-
         recover_roster_receipt = (
             not json.loads(job.range_json or "{}").get("roster_repair_protocol")
-            and has_returned_result(session, job)
+            and roster_receipts.has_returned_result(session, job)
         )
     recover_merge_receipt = False
     if job.kind is JobKind.CHARACTER_MERGE:

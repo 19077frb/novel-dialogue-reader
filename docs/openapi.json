@@ -10397,6 +10397,19 @@
             ],
             "title": "Action",
             "default": "keep_unknown"
+          },
+          "expected_calls": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Calls",
+            "description": "本次操作看到的原任务调用次数"
           }
         },
         "additionalProperties": false,
