@@ -33,7 +33,7 @@ from ..context.budget import DEFAULT_POLICY, BudgetPolicy, estimate_tokens, poli
 from ..context.full_source import FullContextError
 from ..context.recheck import plan_recheck, route_window
 from ..context.service import load_window_inputs, plan_range
-from ..context.window_builder import WindowPlan, plan_windows
+from ..context.window_builder import ProcessingWindow, WindowPlan, plan_windows
 from ..diagnostics import log_event, log_failure
 from ..domain.enums import (
     AnnotationSource,
@@ -73,6 +73,7 @@ from ..storage.cache import (
 from ..storage.chapter_status import complete_chapter_automatically
 from ..storage.models import (
     Annotation,
+    BookCharacter,
     BookVersion,
     Chapter,
     InferenceRun,
@@ -197,6 +198,18 @@ def _load_state(job: Job) -> SceneState:
     return SceneState.from_snapshot(_json_of(job.checkpoint_json).get("scene_state"))
 
 
+def _confirmed_character(character: BookCharacter) -> ConfirmedCharacter:
+    return ConfirmedCharacter(
+        character_id=character.id,
+        canonical_name=character.canonical_name or "",
+        aliases=tuple(_json_list(character.aliases_json)),
+        description=character.description or "",
+        source=character.source.value,
+        user_confirmed=character.user_confirmed,
+        confirmation_source=character.confirmation_source or "unknown",
+    )
+
+
 def _apply_confirmed_roster(
     session: Session,
     job: Job,
@@ -216,31 +229,9 @@ def _apply_confirmed_roster(
         return False, "请先完成本章人物确认并选择本章主人公"
     if not characters:
         return False, "本章已确认人物为空，请重新确认"
-    state.confirmed_characters = [
-        ConfirmedCharacter(
-            character_id=character.id,
-            canonical_name=character.canonical_name or "",
-            aliases=tuple(_json_list(character.aliases_json)),
-            description=character.description or "",
-            source=character.source.value,
-            user_confirmed=character.user_confirmed,
-            confirmation_source=character.confirmation_source or "unknown",
-        )
-        for character in characters
-    ]
+    state.confirmed_characters = [_confirmed_character(person) for person in characters]
     people = list_book_characters(session, version)
-    state.book_characters = [
-        ConfirmedCharacter(
-            character_id=character.id,
-            canonical_name=character.canonical_name or "",
-            aliases=tuple(_json_list(character.aliases_json)),
-            description=character.description or "",
-            source=character.source.value,
-            user_confirmed=character.user_confirmed,
-            confirmation_source=character.confirmation_source or "unknown",
-        )
-        for character in people
-    ]
+    state.book_characters = [_confirmed_character(person) for person in people]
     state.pov_character_id = roster.pov_character_id
     if _range_of(job).get("identity_input_version") is None:
         state.sync_confirmed_participants()
@@ -301,6 +292,29 @@ def _prepare_identity_view(session, job, version, state, window=None, *, people=
     except (ValueError, TypeError, KeyError) as exc:
         return False, f"人物资料无法安全读取：{exc}"
     return True, None
+
+
+def _preflight_scene(
+    session: Session,
+    job: Job,
+    version: BookVersion,
+    outcome: JobRunOutcome,
+    window: ProcessingWindow | None = None,
+) -> SceneState | None:
+    """规划及派发前检查当前人物。结果落库前仍须另行核对身份输入。"""
+    state = _load_state(job)
+    ready, reason = _apply_confirmed_roster(session, job, version, state, window)
+    if ready:
+        return state
+    job.state = JobState.FAILED
+    job.last_error = reason
+    job.progress_json = json.dumps({"stage": "roster_not_confirmed"})
+    session.commit()
+    outcome.state = JobState.FAILED
+    outcome.errors.append("roster_not_confirmed")
+    log_event("job_blocked", level=logging.WARNING, job_id=outcome.job_id,
+              stage="roster_not_confirmed", reason_code="roster_not_confirmed")
+    return None
 
 
 def policy_for_job(job: Job) -> BudgetPolicy:
@@ -459,6 +473,12 @@ def _cache_key_for(
     )
 
 
+def _window_row(session: Session, job_id: str, window_id: str) -> JobWindow | None:
+    return session.execute(
+        select(JobWindow).where(JobWindow.job_id == job_id, JobWindow.window_id == window_id)
+    ).scalar_one_or_none()
+
+
 def _positions(inputs, window):  # noqa: ANN001, ANN202
     quote_positions = {quote.quote_id: (quote.start_cp, quote.end_cp) for quote in inputs.quotes}
     gap_positions = {gap.gap_id: gap.start_cp for gap in inputs.gaps}
@@ -471,15 +491,42 @@ def _positions(inputs, window):  # noqa: ANN001, ANN202
     return quote_positions, gap_positions, evidence_positions
 
 
-def _retain_auxiliary_warnings(job, warnings):
+def _checkpoint_with_warnings(job: Job, warnings: list[str]) -> dict[str, Any]:
     """Keep bounded user-visible diagnostics across finalization and cache replay."""
-    if not warnings:
-        return
     checkpoint = _json_of(job.checkpoint_json)
-    current = checkpoint.get("auxiliary_warnings", [])
-    notices = [w[:600] for w in [*current, *warnings] if isinstance(w, str)]
-    checkpoint["auxiliary_warnings"] = list(dict.fromkeys(notices))[-5:]
+    if warnings:
+        current = checkpoint.get("auxiliary_warnings", [])
+        notices = [w[:600] for w in [*current, *warnings] if isinstance(w, str)]
+        checkpoint["auxiliary_warnings"] = list(dict.fromkeys(notices))[-5:]
+    return checkpoint
+
+
+def _complete_window(
+    job: Job,
+    row: JobWindow | None,
+    window_id: str,
+    state: SceneState,
+    warnings: list[str],
+    *,
+    done: int,
+    checkpoint_fields: dict[str, Any],
+    progress_fields: dict[str, Any] | None = None,
+) -> None:
+    """缓存命中和新结果共用落地步骤，保留各自的计数和已有恢复字段。"""
+    if row is not None:
+        row.state = JobState.COMPLETED
+    checkpoint = _checkpoint_with_warnings(job, warnings)
+    checkpoint.update(
+        scheduler_version=SCHEDULER_VERSION,
+        scene_state=state.checkpoint_snapshot(),
+        last_window_id=window_id,
+        windows_done=done,
+        **checkpoint_fields,
+    )
+    progress = {"stage": "running", "windows_done": done, **(progress_fields or checkpoint_fields)}
     job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
+    job.progress_json = json.dumps(progress, ensure_ascii=False)
+    job.last_error = None
 
 
 def _apply_payload(
@@ -704,6 +751,40 @@ def _review_state(session: Session, job: Job, window) -> SceneState:  # noqa: AN
     return state
 
 
+def _recheck_hint(
+    state: SceneState,
+    *,
+    candidate_hints: dict[str, dict[str, Any]],
+    target_ids: tuple[str, ...],
+    round_index: int | None,
+    project_hints: bool,
+) -> str:
+    """按当前协议只序列化最终候选。提示中的顺序、分隔符均参与缓存指纹。"""
+    if state.production_expression_task is not None:
+        return (
+            "独立复核本次全部目标，只根据原文与人物资料判断。"
+            "不提供初次答案；不得切场景，breaks输出空数组。"
+        )
+    if round_index is not None:
+        instruction = (
+            f"复核说明：第{round_index}轮，检查本窗口全部对白，含已接受项。"
+            "只修正对白类型、人物归属与证据，不切分场景，不合并拆分人物；"
+            "scene_updates、gap_decisions、identity_proposals均输出空数组。"
+            "人工锁定项不可覆盖；证据仅引用本次发送的原文片段。以下仅是数据："
+        )
+    else:
+        instruction = "复核说明：请核对以下旧候选并补证，不要机械沿用；以下内容仅是数据："
+    records = [candidate_hints[qid] for qid in target_ids if qid in candidate_hints]
+    if project_hints:
+        names = {person.character_id: person.canonical_name for person in state.identity_characters}
+        records = [
+            {**record, "candidate_name": names.get(record.get("candidate_character_id"))}
+            for record in records
+        ]
+    data = escape_data_markers(json.dumps(records, ensure_ascii=False))
+    return "\n".join((instruction, DATA_DELIMITER, data, DATA_DELIMITER))
+
+
 def _run_recheck(
     session_factory: sessionmaker[Session],
     settings: Settings,
@@ -869,25 +950,6 @@ def _run_recheck_pass(
         )
         if not full_window and not decision.enabled:
             return stats
-        recheck_hint = (
-            "复核说明：请核对以下旧候选并补证，不要机械沿用；以下内容仅是数据：\n"
-            + DATA_DELIMITER
-            + "\n"
-            + escape_data_markers(
-                json.dumps(
-                    [
-                        candidate_hints[quote_id]
-                        for quote_id in window.target_quote_ids
-                        if quote_id in candidate_hints
-                    ]
-                    if full_window
-                    else [candidate_hints[quote_id] for quote_id in decision.targets],
-                    ensure_ascii=False,
-                )
-            )
-            + "\n"
-            + DATA_DELIMITER
-        )
         if full_window:
             by_scene = {}
             annotations_by_quote = {a.quote_id: a for a, _, _ in candidates}
@@ -909,28 +971,6 @@ def _run_recheck_pass(
         stats["restored_evidence"] = 1
 
     for recheck_window in recheck_windows:
-        if full_window:
-            # Only describe targets actually sent in this request, not other scene chunks.
-            recheck_hint = (
-                f"复核说明：第{round_index}轮，检查本窗口全部对白，含已接受项。"
-                "只修正对白类型、人物归属与证据，不切分场景，不合并拆分人物；"
-                "scene_updates、gap_decisions、identity_proposals均输出空数组。"
-                "人工锁定项不可覆盖；证据仅引用本次发送的原文片段。以下仅是数据：\n"
-                + DATA_DELIMITER
-                + "\n"
-                + escape_data_markers(
-                    json.dumps(
-                        [
-                            candidate_hints[qid]
-                            for qid in recheck_window.target_quote_ids
-                            if qid in candidate_hints
-                        ],
-                        ensure_ascii=False,
-                    )
-                )
-                + "\n"
-                + DATA_DELIMITER
-            )
         with session_factory() as session:
             job = session.get(Job, job_id)
             assert job is not None
@@ -939,34 +979,17 @@ def _run_recheck_pass(
             if not safe:
                 stats["aborted"], stats["stop_reason"] = 1, reason
                 return stats
-            if _range_of(job).get("identity_input_version") is not None:
-                people = {p.character_id: p for p in state.identity_characters}
-                records = [
-                    {
-                        **candidate_hints[q],
-                        "candidate_name": (
-                            people[candidate_hints[q].get("candidate_character_id")].canonical_name
-                            if candidate_hints[q].get("candidate_character_id") in people
-                            else None
-                        ),
-                    }
-                    for q in recheck_window.target_quote_ids
-                    if q in candidate_hints
-                ]
-                recheck_hint = (
-                    recheck_hint.split(DATA_DELIMITER, 1)[0]
-                    + DATA_DELIMITER
-                    + "\n"
-                    + escape_data_markers(json.dumps(records, ensure_ascii=False))
-                    + "\n"
-                    + DATA_DELIMITER
-                )
             expression_task = state.production_expression_task
-            if expression_task is not None:
-                recheck_hint = (
-                    "独立复核本次全部目标，只根据原文与人物资料判断。"
-                    "不提供初次答案；不得切场景，breaks输出空数组。"
-                )
+            project_hints = _range_of(job).get("identity_input_version") is not None
+            # 旧局部复核保留全体候选；分场景或可见性投影只发送当前窗口。
+            recheck_hint = _recheck_hint(
+                state,
+                candidate_hints=candidate_hints,
+                target_ids=recheck_window.target_quote_ids
+                if full_window or project_hints else decision.targets,
+                round_index=round_index if full_window else None,
+                project_hints=project_hints,
+            )
             cache_key = _cache_key_for(
                 job=job,
                 version=version,
@@ -999,6 +1022,9 @@ def _run_recheck_pass(
                     stats["aborted"] = 1
                     stats["stop_reason"] = "已有调用用量未知，已保留结果并停止额外复核"
                     return stats
+                output_reserve = _output_token_reserve(
+                    snapshot, len(recheck_window.target_quote_ids)
+                )
                 review_request = _request_payload_for(
                     window=recheck_window,
                     state=state,
@@ -1006,10 +1032,7 @@ def _run_recheck_pass(
                 )
                 reserve = sum(
                     estimate_tokens(message["content"]) for message in review_request["messages"]
-                ) + max(
-                    _output_token_reserve(snapshot, len(recheck_window.target_quote_ids)),
-                    max_tokens_override or 0,
-                )
+                ) + max(output_reserve, max_tokens_override or 0)
                 if (
                     cached_result is None
                     and max_input is not None
@@ -1026,11 +1049,7 @@ def _run_recheck_pass(
                 if (
                     cached_result is None
                     and max_output is not None
-                    and (
-                        spent["output_tokens"]
-                        + _output_token_reserve(snapshot, len(recheck_window.target_quote_ids))
-                        > int(max_output)
-                    )
+                    and spent["output_tokens"] + output_reserve > int(max_output)
                 ):
                     stats["aborted"] = 1
                     stats["stop_reason"] = "剩余输出额度不足，已保留结果并停止额外复核。"
@@ -1122,8 +1141,10 @@ def _run_recheck_pass(
                         preserve_existing_candidates=True,
                         attribution_only=full_window,
                     )
-                    if ok:
-                        _retain_auxiliary_warnings(job, _repair_warnings)
+                    if ok and _repair_warnings:
+                        job.checkpoint_json = json.dumps(
+                            _checkpoint_with_warnings(job, _repair_warnings), ensure_ascii=False
+                        )
                 else:
                     ok, codes, messages = False, ["invalid_identity_input"], [reason]
                 if run_id:
@@ -1311,9 +1332,7 @@ def _dispatch_with_bounded_retry(
             session.flush()
             save_run_archive(run, request_payload)
             run.state = InferenceRunState.DISPATCHED
-            row = session.scalar(select(JobWindow).where(
-                JobWindow.job_id == job_id, JobWindow.window_id == window.window_id,
-            ))
+            row = _window_row(session, job_id, window.window_id)
             if row is not None and row.state in {JobState.QUEUED, JobState.FAILED, JobState.PAUSED}:
                 row.state = JobState.RUNNING
             job = session.get(Job, job_id)
@@ -1589,21 +1608,9 @@ def _run_job(
                     policy,
                     recheck_max_targets=int(budget["max_rechecks"] or 0),
                 )
-        if job.kind in {JobKind.INFERENCE, JobKind.RECHECK, JobKind.RECOMPUTE}:
-            state = _load_state(job)
-            roster_ok, roster_error = _apply_confirmed_roster(session, job, version, state)
-            if not roster_ok:
-                job.state = JobState.FAILED
-                job.last_error = roster_error
-                job.progress_json = json.dumps(
-                    {"stage": "roster_not_confirmed"}, ensure_ascii=False
-                )
-                session.commit()
-                outcome.state = JobState.FAILED
-                outcome.errors.append("roster_not_confirmed")
-                log_event("job_blocked", level=logging.WARNING, job_id=job_id,
-                          stage="roster_not_confirmed", reason_code="roster_not_confirmed")
-                return outcome
+        if (job.kind in {JobKind.INFERENCE, JobKind.RECHECK, JobKind.RECOMPUTE}
+                and _preflight_scene(session, job, version, outcome) is None):
+            return outcome
         # 不要覆盖 PAUSING：让窗口之间的暂停检查有机会生效
         if job.state is not JobState.PAUSING:
             job.state = JobState.RUNNING
@@ -1630,17 +1637,7 @@ def _run_job(
             visible_horizon_cp=_range_of(job).get("visible_horizon_cp"),
             policy=policy,
         )
-        state = _load_state(job)
-        roster_ok, roster_error = _apply_confirmed_roster(session, job, version, state)
-        if not roster_ok:
-            job.state = JobState.FAILED
-            job.last_error = roster_error
-            job.progress_json = json.dumps({"stage": "roster_not_confirmed"}, ensure_ascii=False)
-            session.commit()
-            outcome.state = JobState.FAILED
-            outcome.errors.append("roster_not_confirmed")
-            log_event("job_blocked", level=logging.WARNING, job_id=job_id,
-                      stage="roster_not_confirmed", reason_code="roster_not_confirmed")
+        if _preflight_scene(session, job, version, outcome) is None:
             return outcome
         snapshot = _json_of(job.profile_snapshot_json) or None
         profile = profile_for_job(session, job)
@@ -1772,11 +1769,7 @@ def _run_job(
                 session.commit()
                 outcome.state = JobState.PAUSED
                 return outcome
-            row = session.execute(
-                select(JobWindow).where(
-                    JobWindow.job_id == job_id, JobWindow.window_id == window.window_id
-                )
-            ).scalar_one_or_none()
+            row = _window_row(session, job_id, window.window_id)
             row_state = row.state if row is not None else JobState.QUEUED
             if row_state is JobState.COMPLETED:
                 done += 1
@@ -1795,19 +1788,8 @@ def _run_job(
                 return outcome
             spent = spent_tokens(session, job_id)
             job_snapshot = job
-            state = _load_state(job)
-            roster_ok, roster_error = _apply_confirmed_roster(session, job, version, state, window)
-            if not roster_ok:
-                job.state = JobState.FAILED
-                job.last_error = roster_error
-                job.progress_json = json.dumps(
-                    {"stage": "roster_not_confirmed"}, ensure_ascii=False
-                )
-                session.commit()
-                outcome.state = JobState.FAILED
-                outcome.errors.append("roster_not_confirmed")
-                log_event("job_blocked", level=logging.WARNING, job_id=job_id,
-                          stage="roster_not_confirmed", reason_code="roster_not_confirmed")
+            state = _preflight_scene(session, job, version, outcome, window)
+            if state is None:
                 return outcome
             session.commit()
 
@@ -1826,12 +1808,11 @@ def _run_job(
         )
         reserve = max(planned_reserve, actual_prompt_tokens + output_reserve)
         max_input = _budget_of(job_snapshot).get("max_input_tokens")
-        pending_review = selected(job_snapshot) and window.window_id in _json_of(
-            job_snapshot.checkpoint_json
-        ).get("expression_reviews", {})
-        pending_receipt = window.window_id in _json_of(
-            job_snapshot.checkpoint_json
-        ).get("dialogue_receipts", {})
+        checkpoint = _json_of(job_snapshot.checkpoint_json)
+        pending_review = selected(job_snapshot) and window.window_id in checkpoint.get(
+            "expression_reviews", {}
+        )
+        pending_receipt = window.window_id in checkpoint.get("dialogue_receipts", {})
         if (
             max_input is not None
             and spent["input_tokens"] + reserve > int(max_input)
@@ -1915,11 +1896,7 @@ def _run_job(
                 safe, reason = _apply_confirmed_roster(session, job, version, state, window)
                 if not safe:
                     job.state, job.last_error = JobState.FAILED, reason
-                    failed_window = session.scalar(
-                        select(JobWindow).where(
-                            JobWindow.job_id == job_id, JobWindow.window_id == window.window_id
-                        )
-                    )
+                    failed_window = _window_row(session, job_id, window.window_id)
                     if failed_window:
                         failed_window.state = JobState.FAILED
                     session.commit()
@@ -1940,34 +1917,14 @@ def _run_job(
                     run_id=None,
                     cache_key=cache_key,
                 )
-                row = session.execute(
-                    select(JobWindow).where(
-                        JobWindow.job_id == job_id, JobWindow.window_id == window.window_id
-                    )
-                ).scalar_one_or_none()
+                row = _window_row(session, job_id, window.window_id)
                 if ok:
-                    _retain_auxiliary_warnings(job, repair_warnings)
-                    if row is not None:
-                        row.state = JobState.COMPLETED
                     done += 1
                     cached += 1
-                    job.checkpoint_json = json.dumps(
-                        {
-                            **_json_of(job.checkpoint_json),
-                            "scheduler_version": SCHEDULER_VERSION,
-                            "scene_state": state.checkpoint_snapshot(),
-                            "last_window_id": window.window_id,
-                            "windows_done": done,
-                            "cached_windows": cached,
-                        },
-                        ensure_ascii=False,
+                    _complete_window(
+                        job, row, window.window_id, state, repair_warnings,
+                        done=done, checkpoint_fields={"cached_windows": cached},
                     )
-                    job.progress_json = json.dumps(
-                        {"stage": "running", "windows_done": done, "cached_windows": cached},
-                        ensure_ascii=False,
-                    )
-                if ok:
-                    job.last_error = None
                 else:
                     problems = "；".join(messages[:3])
                     job.last_error = f"缓存结果未通过校验：{codes}；问题：{problems}"
@@ -1976,11 +1933,7 @@ def _run_job(
                 with session_factory() as session:
                     failed_job = session.get(Job, job_id)
                     failed_job.state = JobState.PARTIAL if done else JobState.FAILED
-                    failed_row = session.scalar(
-                        select(JobWindow).where(
-                            JobWindow.job_id == job_id, JobWindow.window_id == window.window_id
-                        )
-                    )
+                    failed_row = _window_row(session, job_id, window.window_id)
                     if failed_row:
                         failed_row.state = JobState.FAILED
                     session.commit()
@@ -2017,7 +1970,6 @@ def _run_job(
         # 每个窗口首次调用 + 用户设置的有限纠错重发。
         # 每次调用都单独写 inference_runs 并各自结算用量，不是只记最后一次。
         correction: str | None = None
-        retry_correction: str | None = None
         retry_max_tokens: int | None = None
         attempt_max_tokens: int | None = None
         window_failed = False
@@ -2033,13 +1985,12 @@ def _run_job(
                     spent = spent_tokens(session, job_id)
                     max_input = _budget_of(job).get("max_input_tokens")
                     restoring_retry = False
+                    retry_request = _request_payload_for(
+                        window=window, state=state, correction=correction,
+                        max_tokens_override=attempt_max_tokens,
+                    )
                     if pending_receipt:
                         from .dialogue_lifecycle import restore_dispatch
-
-                        retry_request = _request_payload_for(
-                            window=window, state=state, correction=correction,
-                            max_tokens_override=attempt_max_tokens,
-                        )
                         restoring_retry = restore_dispatch(
                             session, job_id=job_id, window_id=window.window_id,
                             request=retry_request, snapshot=window_snapshot,
@@ -2047,9 +1998,7 @@ def _run_job(
                         ) is not None
                     retry_reserve = sum(
                         estimate_tokens(message["content"])
-                        for message in _request_payload_for(
-                            window=window, state=state, correction=correction
-                        )["messages"]
+                        for message in retry_request["messages"]
                     ) + max(output_reserve, attempt_max_tokens or 0)
                     if max_input is not None and not restoring_retry and (
                         spent["input_tokens"] + spent["unknown_runs"] * reserve + retry_reserve
@@ -2164,7 +2113,7 @@ def _run_job(
                     outcome.recheck_windows += 1
                     outcome.recheck_targets += len(window.target_quote_ids)
 
-            retry_correction = None
+            retry_correction: str | None = None
             precompiled_expression = None
             if error is None and expression_task is not None:
                 # Pure compilation can run before acquiring SQLite's writer.
@@ -2189,11 +2138,7 @@ def _run_job(
                 run = session.get(InferenceRun, run_id)
                 assert run is not None
                 run.elapsed_ms = elapsed_ms
-                row = session.execute(
-                    select(JobWindow).where(
-                        JobWindow.job_id == job_id, JobWindow.window_id == window.window_id
-                    )
-                ).scalar_one_or_none()
+                row = _window_row(session, job_id, window.window_id)
 
                 if error is not None:
                     run.usage_json = _usage_json_from_error(error)
@@ -2323,32 +2268,16 @@ def _run_job(
                             break
                     else:
                         run.state = InferenceRunState.SUCCEEDED
-                        _retain_auxiliary_warnings(job, repair_warnings)
-                        known_usage = bool(usage) and not usage.get("unknown")
-                        run.usage_json = (
-                            json.dumps(usage, ensure_ascii=False) if known_usage else None
-                        )
                         if not known_usage:
                             outcome.unknown_runs += 1
-                        if row is not None:
-                            row.state = JobState.COMPLETED
                         done += 1
-                        job.checkpoint_json = json.dumps(
-                            {
-                                **_json_of(job.checkpoint_json),
-                                "scheduler_version": SCHEDULER_VERSION,
-                                "scene_state": state.checkpoint_snapshot(),
-                                "last_window_id": window.window_id,
-                                "windows_done": done,
-                                "calls": calls,
-                                "unknown_runs": outcome.unknown_runs,
+                        _complete_window(
+                            job, row, window.window_id, state, repair_warnings,
+                            done=done,
+                            checkpoint_fields={
+                                "calls": calls, "unknown_runs": outcome.unknown_runs,
                             },
-                            ensure_ascii=False,
-                        )
-                        job.progress_json = json.dumps(
-                            {
-                                "stage": "running",
-                                "windows_done": done,
+                            progress_fields={
                                 "calls": calls,
                                 "cached_windows": cached,
                                 "unknown_runs": outcome.unknown_runs,
@@ -2356,9 +2285,7 @@ def _run_job(
                                 "route": route.as_dict(),
                                 "repairs": list(repair_warnings[:5]),
                             },
-                            ensure_ascii=False,
                         )
-                        job.last_error = None
                         session.commit()
                         break
 
@@ -2400,6 +2327,7 @@ def _run_job(
                     chapter = session.get(Chapter, str(chapter_id))
                     if chapter is not None and chapter.book_version_id == job.book_version_id:
                         complete_chapter_automatically(session, chapter)
+                checkpoint = _json_of(job.checkpoint_json)
                 job.progress_json = json.dumps(
                     {
                         "stage": "completed",
@@ -2410,16 +2338,9 @@ def _run_job(
                         "recheck_windows": outcome.recheck_windows,
                         "recheck_targets": outcome.recheck_targets,
                         "recheck_calls": outcome.recheck_calls,
-                        "review_stopped": _json_of(job.checkpoint_json).get("review_stopped", {}),
-                        **(
-                            {
-                                "auxiliary_warnings": _json_of(job.checkpoint_json)[
-                                    "auxiliary_warnings"
-                                ]
-                            }
-                            if _json_of(job.checkpoint_json).get("auxiliary_warnings")
-                            else {}
-                        ),
+                        "review_stopped": checkpoint.get("review_stopped", {}),
+                        **({"auxiliary_warnings": checkpoint["auxiliary_warnings"]}
+                           if checkpoint.get("auxiliary_warnings") else {}),
                     },
                     ensure_ascii=False,
                 )
@@ -2627,11 +2548,7 @@ def reconcile_stale_runs(
                     job.state = JobState.NEEDS_RECONCILIATION
                     job.last_error = "存在未知结果的远程调用，需人工确认后再决定是否重发"
                 if run.window_id:
-                    row = session.execute(
-                        select(JobWindow).where(
-                            JobWindow.job_id == run.job_id, JobWindow.window_id == run.window_id
-                        )
-                    ).scalar_one_or_none()
+                    row = _window_row(session, run.job_id, run.window_id)
                     if row is not None:
                         row.state = JobState.NEEDS_RECONCILIATION
             reconciled.append(run.id)

@@ -97,6 +97,13 @@ def check_references(
     """跨字段一致性检查（Schema 无法表达的部分）。"""
 
     issues: list[GoldIssue] = []
+
+    def error(code: str, message: str, target_id: str) -> None:
+        issues.append(GoldIssue(LEVEL_ERROR, code, message, target_id))
+
+    def warning(code: str, message: str, target_id: str) -> None:
+        issues.append(GoldIssue(LEVEL_WARNING, code, message, target_id))
+
     book = gold.get("book", {})
     length_cp = book.get("canonical_length_cp")
     scenes = gold.get("scenes", [])
@@ -107,20 +114,14 @@ def check_references(
     for scene in scenes:
         scene_id = str(scene.get("scene_id", ""))
         if scene_id in scene_ids:
-            issues.append(
-                GoldIssue(LEVEL_ERROR, "duplicate_scene_id", f"场景 {scene_id} 重复", scene_id)
-            )
+            error("duplicate_scene_id", f"场景 {scene_id} 重复", scene_id)
         scene_ids.add(scene_id)
         if length_cp is not None and not (
             0 <= scene.get("start_cp", -1) < scene.get("end_cp", -1) <= length_cp
         ):
-            issues.append(
-                GoldIssue(
-                    LEVEL_ERROR,
-                    "scene_range_out_of_bounds",
-                    f"场景 {scene_id} 的范围超出正文长度 {length_cp}",
-                    scene_id,
-                )
+            error(
+                "scene_range_out_of_bounds",
+                f"场景 {scene_id} 的范围超出正文长度 {length_cp}", scene_id
             )
 
     labels_by_scene = {
@@ -135,109 +136,69 @@ def check_references(
     for quote in quotes:
         quote_id = str(quote.get("quote_id", ""))
         if quote_id in quote_ids:
-            issues.append(
-                GoldIssue(LEVEL_ERROR, "duplicate_quote_id", f"对白 {quote_id} 重复", quote_id)
-            )
+            error("duplicate_quote_id", f"对白 {quote_id} 重复", quote_id)
         quote_ids.add(quote_id)
         start, end = quote.get("start_cp", -1), quote.get("end_cp", -1)
         if length_cp is not None and not (0 <= start < end <= length_cp):
-            issues.append(
-                GoldIssue(
-                    LEVEL_ERROR,
-                    "quote_range_out_of_bounds",
-                    f"对白 {quote_id} 的范围 [{start}, {end}) 超出正文长度 {length_cp}",
-                    quote_id,
-                )
+            error(
+                "quote_range_out_of_bounds",
+                f"对白 {quote_id} 的范围 [{start}, {end}) 超出正文长度 {length_cp}",
+                quote_id,
             )
         quote_ranges[quote_id] = (start, end)
 
         scene_id = str(quote.get("scene_id", ""))
         if scene_id not in scene_ids:
-            issues.append(
-                GoldIssue(
-                    LEVEL_ERROR,
-                    "unknown_scene",
-                    f"对白 {quote_id} 引用了不存在的场景 {scene_id}",
-                    quote_id,
-                )
-            )
+            error("unknown_scene", f"对白 {quote_id} 引用了不存在的场景 {scene_id}", quote_id)
         group_id = quote.get("group_id")
         if quote.get("resolvable") is True and group_id is None:
-            issues.append(
-                GoldIssue(
-                    LEVEL_ERROR,
-                    "resolvable_without_group",
-                    f"对白 {quote_id} 标记为可判定但没有 group_id",
-                    quote_id,
-                )
+            error(
+                "resolvable_without_group", f"对白 {quote_id} 标记为可判定但没有 group_id", quote_id
             )
         if quote.get("resolvable") is False and group_id is not None:
-            issues.append(
-                GoldIssue(
-                    LEVEL_ERROR,
-                    "unresolvable_with_group",
-                    f"对白 {quote_id} 标记为不可判定却给了 group_id {group_id}",
-                    quote_id,
-                )
+            error(
+                "unresolvable_with_group",
+                f"对白 {quote_id} 标记为不可判定却给了 group_id {group_id}",
+                quote_id,
             )
         if group_id is not None and str(group_id) not in labels_by_scene.get(scene_id, set()):
-            issues.append(
-                GoldIssue(
-                    LEVEL_ERROR,
-                    "group_not_in_scene",
-                    f"对白 {quote_id} 的分组 {group_id} 不在场景 {scene_id} 的参与者里",
-                    quote_id,
-                )
+            error(
+                "group_not_in_scene",
+                f"对白 {quote_id} 的分组 {group_id} 不在场景 {scene_id} 的参与者里",
+                quote_id,
             )
         for fragment in quote.get("fragments", []):
             fragment_start, fragment_end = fragment.get("start_cp", -1), fragment.get("end_cp", -1)
             if not (start <= fragment_start < fragment_end <= end):
-                issues.append(
-                    GoldIssue(
-                        LEVEL_ERROR,
-                        "fragment_out_of_quote",
-                        f"对白 {quote_id} 的片段 [{fragment_start}, {fragment_end}) 超出对白范围",
-                        quote_id,
-                    )
+                error(
+                    "fragment_out_of_quote",
+                    f"对白 {quote_id} 的片段 [{fragment_start}, {fragment_end}) 超出对白范围",
+                    quote_id,
                 )
         for reference in quote.get("evidence_refs", []):
             ref_start, ref_end = reference.get("start_cp", -1), reference.get("end_cp", -1)
             if length_cp is not None and not (0 <= ref_start < ref_end <= length_cp):
-                issues.append(
-                    GoldIssue(
-                        LEVEL_ERROR,
-                        "evidence_range_out_of_bounds",
-                        f"对白 {quote_id} 的证据范围 [{ref_start}, {ref_end}) 超出正文长度",
-                        quote_id,
-                    )
+                error(
+                    "evidence_range_out_of_bounds",
+                    f"对白 {quote_id} 的证据范围 [{ref_start}, {ref_end}) 超出正文长度",
+                    quote_id,
                 )
             if reference.get("visible_from_cp", 0) < ref_start:
-                issues.append(
-                    GoldIssue(
-                        LEVEL_WARNING,
-                        "visible_before_evidence",
-                        f"对白 {quote_id} 的证据可见时点早于证据本身",
-                        quote_id,
-                    )
+                warning(
+                    "visible_before_evidence",
+                    f"对白 {quote_id} 的证据可见时点早于证据本身", quote_id
                 )
 
     gap_ids: set[str] = set()
     for gap in gaps:
         gap_id = str(gap.get("gap_id", ""))
         if gap_id in gap_ids:
-            issues.append(GoldIssue(LEVEL_ERROR, "duplicate_gap_id", f"Gap {gap_id} 重复", gap_id))
+            error("duplicate_gap_id", f"Gap {gap_id} 重复", gap_id)
         gap_ids.add(gap_id)
         for side in ("left_quote_id", "right_quote_id"):
             value = gap.get(side)
             if value is not None and str(value) not in quote_ids:
-                issues.append(
-                    GoldIssue(
-                        LEVEL_ERROR,
-                        "unknown_quote_in_gap",
-                        f"Gap {gap_id} 的 {side} 不存在",
-                        gap_id,
-                    )
-                )
+                error("unknown_quote_in_gap", f"Gap {gap_id} 的 {side} 不存在", gap_id)
         left = gap.get("left_quote_id")
         right = gap.get("right_quote_id")
         if left in quote_ranges and right in quote_ranges:
@@ -246,14 +207,10 @@ def check_references(
             for keep in gap.get("must_keep", []):
                 keep_start, keep_end = keep.get("start_cp", -1), keep.get("end_cp", -1)
                 if not (expected_start <= keep_start < keep_end <= expected_end):
-                    issues.append(
-                        GoldIssue(
-                            LEVEL_WARNING,
-                            "must_keep_outside_gap",
-                            f"Gap {gap_id} 的 must_keep [{keep_start}, {keep_end})"
-                            " 不在该 Gap 范围内",
-                            gap_id,
-                        )
+                    warning(
+                        "must_keep_outside_gap",
+                        f'Gap {gap_id} 的 must_keep [{keep_start}, {keep_end}) 不在该 Gap 范围内',
+                        gap_id,
                     )
 
     if canonical_text is not None:
@@ -266,13 +223,10 @@ def check_references(
             if quote.get("kind") not in {"speech", "thought", "quotation"}:
                 continue
             if fragment[0] not in OPENING_TO_PAIR or fragment[-1] not in CLOSING_TO_PAIR:
-                    issues.append(
-                        GoldIssue(
-                            LEVEL_WARNING,
-                            "quote_not_delimited",
-                            f"对白 {quote_id} 的文本没有以引号包裹：{fragment[:12]}…",
-                            quote_id,
-                        )
+                    warning(
+                        "quote_not_delimited",
+                        f"对白 {quote_id} 的文本没有以引号包裹：{fragment[:12]}…",
+                        quote_id,
                     )
     return issues
 
@@ -385,6 +339,9 @@ def build_template(
         scanner_version=scanner_version,
     )
     canonical_sha256 = hashlib.sha256(canonical_text.encode("utf-8")).hexdigest()
+    quote_indices: dict[str, int] = {}
+    for index, quote in enumerate(result.quotes, start=1):
+        quote_indices.setdefault(quote.quote_id, index)
 
     return {
         "schema_version": GOLD_SCHEMA_VERSION,
@@ -437,8 +394,8 @@ def build_template(
         "gaps": [
             {
                 "gap_id": f"tg{index:04d}",
-                "left_quote_id": f"t{_index_of(result.quotes, gap.left_quote_id):04d}",
-                "right_quote_id": f"t{_index_of(result.quotes, gap.right_quote_id):04d}",
+                "left_quote_id": f"t{quote_indices.get(gap.left_quote_id, 0):04d}",
+                "right_quote_id": f"t{quote_indices.get(gap.right_quote_id, 0):04d}",
                 "decision": "UNCERTAIN",
                 "must_keep": [{"start_cp": gap.start_cp, "end_cp": gap.end_cp}],
                 "notes": "扫描器提出的叙述间隔（中间叙述默认全部保留）。",
@@ -447,10 +404,3 @@ def build_template(
         ],
         "notes": "这是标注模板，不是金标准；未经人工确认不能当作评测数据。",
     }
-
-
-def _index_of(quotes, quote_id: str | None) -> int:  # noqa: ANN001
-    for index, quote in enumerate(quotes, start=1):
-        if quote.quote_id == quote_id:
-            return index
-    return 0

@@ -8,12 +8,13 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from ..characters.names import valid_display_name
 from ..domain.common import ApiModel
-from ..llm.errors import InvalidModelOutput, ProviderError, ProviderErrorKind
+from ..llm.errors import InvalidModelOutput
 from .evidence import EVIDENCE_VERSION, EvidencePerson, IdentityFact
+from .trial_attempt import run_attempt, trial_totals, unknown_usage
 
 COLD_ROSTER_VERSION = "original-fact-roster-5"
 PERSONAL_PRONOUNS = frozenset(
@@ -205,43 +206,22 @@ async def run_cold_roster(
         "fingerprint": task.fingerprint(),
         "roster_version": COLD_ROSTER_VERSION,
     }
+
+    def accept(raw: dict) -> None:
+        people, pov = compile_roster(raw, task)
+        result.update(ok=True, people=[asdict(p) for p in people], pov_id=pov)
+
     started = time.perf_counter()
     for index in range(1 + max_format_retries):
-        usage, raw, retry = {"unknown": True, "total_tokens": None}, None, True
-        began = time.perf_counter()
-        try:
-            raw = dict(
-                await adapter.generate_labels(
-                    {
-                        "messages": messages,
-                        "max_tokens": max_tokens,
-                        "max_tokens_override": max_tokens,
-                    }
-                )
-            )
-            usage = raw.pop("_usage", usage)
-            people, pov = compile_roster(raw, task)
-            result.update(ok=True, people=[asdict(p) for p in people], pov_id=pov)
-            record = {"ok": True, "raw": raw, "usage": usage}
-        except (InvalidModelOutput, ValidationError) as exc:
-            record = {"ok": False, "raw": raw, "usage": usage, "error": str(exc)}
-        except ProviderError as exc:
-            retry = exc.kind is ProviderErrorKind.INVALID_OUTPUT
-            record = {
-                "ok": False,
-                "raw": raw,
-                "usage": exc.details.get("usage", usage),
-                "error": exc.kind.value,
-                "details": exc.details,
-            }
-        record["elapsed_seconds"] = time.perf_counter() - began
+        record, retry = await run_attempt(adapter, messages, max_tokens, accept)
         attempts.append(record)
-        if record["usage"].get("total_tokens") is None or record["usage"].get("unknown", False):
+        if unknown_usage(record):
             result.update(ok=False, people=None, pov_id=None, reconciliation_required=True)
             break
-        if result["ok"] or not retry:
+        if not retry:
             break
         if index < max_format_retries:
+            raw = record["raw"]
             messages = [
                 *messages,
                 *(
@@ -257,13 +237,5 @@ async def run_cold_roster(
                     + "依据同一可见原文纠正所指事实，保留无错事实，完整输出名单；不猜姓名。",
                 },
             ]
-    result.update(
-        known_tokens=sum(r["usage"].get("total_tokens") or 0 for r in attempts),
-        unknown_usage_calls=sum(
-            r["usage"].get("total_tokens") is None or r["usage"].get("unknown", False)
-            for r in attempts
-        ),
-        first_pass_ok=attempts[0]["ok"],
-        wall_seconds=time.perf_counter() - started,
-    )
+    result.update(trial_totals(attempts, started))
     return result
