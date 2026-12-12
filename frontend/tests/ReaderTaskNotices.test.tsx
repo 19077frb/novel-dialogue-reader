@@ -38,6 +38,25 @@ function single(ordinal: number, submitted = true) {
 }
 const work = { bookId: 'b1', chapterId: chapter.id, running: true, windowCount: 7, mode: 'process' }
 
+it('keeps the original chapter name and ordered volume path even for chapters sharing a position', () => {
+  const title = '第一章 · 河岸'
+  const chapters = ['c1', 'c2'].map((id, ordinal) => ({
+    ...chapter, id, ordinal, title: '很长的卷名 · ' + title, filter_title: title,
+  }))
+  const toc = [
+    { id: 'volume-1', title: '甲', chapter_id: 'c1' },
+    { id: 'volume-2', title: '乙', chapter_id: 'c2' },
+    { id: 'volume-2/volume-1', title: '丙', parent_id: 'volume-2', chapter_id: 'c2' },
+  ]
+  const view = render(<ReaderTaskNotices bookId="b1" chapters={chapters} volumeToc={toc} />)
+  act(() => writeJournal('single:b1', { ...work, tasks: [single(3)] }))
+  expect(notice()).toHaveTextContent('单章 · 卷序2.1 · 第一章 · 河岸')
+  expect(notice()).toHaveTextContent('窗口 3/7')
+  expect(notice()).not.toHaveTextContent('很长的卷名')
+  view.rerender(<ReaderTaskNotices bookId="b1" chapters={chapters} />)
+  expect(notice()).toHaveTextContent(chapters[1].title)
+})
+
 it('retains the selected single-window numbers, prioritizes a brief failure and never replays old results', async () => {
   writeJournal('single:b1', { ...work, running: false, tasks: [{ ...single(1), job: jobFixture({ state: 'FAILED' }) }] })
   const { unmount } = mount()
@@ -58,6 +77,21 @@ it('retains the selected single-window numbers, prioritizes a brief failure and 
   unmount()
   expect(queue().mock.calls[0][2]?.aborted).toBe(true)
   expect(books.fetchJob).not.toHaveBeenCalled()
+})
+
+it('shows every window once when the entire chapter finishes before the first notice fades', async () => {
+  mount()
+  const tasks = Array.from({ length: work.windowCount }, (_, i) => single(i + 1))
+  const finished = tasks.map(task => ({ ...task, job: jobFixture({ id: 'job-' + task.ordinal }) }))
+  act(() => {
+    writeJournal('single:b1', { ...work, tasks })
+    writeJournal('single:b1', { ...work, running: false, tasks: finished })
+  })
+  for (const task of tasks) {
+    expect(notice()).toHaveTextContent(`窗口 ${task.ordinal}/7 · 已完成`)
+    await advance(3000)
+  }
+  expect(notice()).toBeNull()
 })
 
 function batch(revision: number, roster: string, dialogue: string, expandable = true) {

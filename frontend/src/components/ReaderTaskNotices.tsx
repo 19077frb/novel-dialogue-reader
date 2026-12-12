@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CircleAlert, CircleCheck, CirclePause, CirclePlay } from 'lucide-react'
-import type { ChapterOut } from '../api/types'
+import type { ChapterOut, TocNodeOut } from '../api/types'
 import { watchReaderActivity } from '../processing/readerActivity'
 import type { NoticeKind, NoticePhase, TaskNotice } from '../processing/taskActivity'
 
@@ -30,14 +30,28 @@ function enqueue(queue: TaskNotice[], item: TaskNotice) {
   return next
 }
 
-function heading(item: TaskNotice, bookId: string, chapters: ChapterOut[]) {
+// SET entries are prefixed with volume-N/ at each level. Descendants
+// follow the volume root and refine its first chapter in nested sets.
+function volumeNumbers(toc?: TocNodeOut[] | null) {
+  const numbers = new Map<string, string>()
+  for (const node of toc ?? []) {
+    if (!node.chapter_id) continue
+    const path = node.id.match(/^volume-\d+(?:\/volume-\d+)*(?=\/|$)/)?.[0]
+    if (path) numbers.set(node.chapter_id, path.replaceAll('volume-', '').replaceAll('/', '.'))
+  }
+  return numbers
+}
+
+function heading(item: TaskNotice, bookId: string, chapters: ChapterOut[], volumes: Map<string, string>) {
   const otherBook = item.bookId && item.bookId !== bookId
   const chapter = !otherBook && item.chapterId ? chapters.find(entry => entry.id === item.chapterId) : undefined
+  const source = otherBook ? '其他书籍' : item.kind === 'PREVIEW' ? '试运行' : item.source
+  const volume = chapter && volumes.get(chapter.id)
+  if (volume && chapter?.filter_title) return [source, `卷序${volume}`, chapter.filter_title].filter(Boolean).join(' · ')
   const number = chapter ? chapter.ordinal + 1 : Number.isSafeInteger(item.chapterNumber) ? item.chapterNumber : undefined
   const title = (chapter?.title || (typeof item.chapterTitle === 'string' ? item.chapterTitle : '')).trim()
   const numbered = /^第.{1,8}[章节卷话回幕部篇]|^\d+[.、· ]/.test(title)
   const name = !number || numbered ? title : title ? `${number} · ${title}` : `第 ${number} 章`
-  const source = otherBook ? '其他书籍' : item.kind === 'PREVIEW' ? '试运行' : item.source
   const fallback = item.chapterId ? '章节任务' : item.source === '单章' ? '自定义范围' : '书籍任务'
   return [source, name || fallback].filter(Boolean).join(' · ')
 }
@@ -49,7 +63,14 @@ function label(item: TaskNotice) {
   return `窗口 ${item.windowNumber}${total}`
 }
 
-export function ReaderTaskNotices({ bookId, chapters }: { bookId: string; chapters: ChapterOut[] }) {
+interface Props {
+  bookId: string
+  chapters: ChapterOut[]
+  volumeToc?: TocNodeOut[] | null
+}
+
+export function ReaderTaskNotices({ bookId, chapters, volumeToc }: Props) {
+  const volumes = useMemo(() => volumeNumbers(volumeToc), [volumeToc])
   const [queue, setQueue] = useState<TaskNotice[]>([])
   const current = queue[0]
   const duration = current && warning(current) ? 4000 : 3000
@@ -80,7 +101,7 @@ export function ReaderTaskNotices({ bookId, chapters }: { bookId: string; chapte
   return <div className="ndr-reader-notice-slot" role="status" aria-live="polite" aria-atomic="true">
     {current && <div key={`${current.key}:${current.state}`} className="ndr-reader-task-notice"
       style={{ animationDuration: `${duration}ms` }} data-alert={warning(current)} data-testid="reader-task-notice">
-      <span>{heading(current, bookId, chapters)}</span>
+      <span>{heading(current, bookId, chapters, volumes)}</span>
       <strong><Icon size={14} aria-hidden="true" />{label(current)} · {phases[current.state]}</strong>
     </div>}
   </div>

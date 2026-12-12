@@ -33,11 +33,12 @@ it('keeps completion subscription without rendering the removed task list', () =
   data.snapshot.message = '处理中'
   data.snapshot.tasks = [{ id: 'task-1', type: 'dialogue', chapterId: 'c1',
     chapterTitle: '第一章', windowLabel: '窗口 1', windowId: 'w1', state: 'queued', error: null }]
-  localStorage.setItem(key, JSON.stringify(data))
   const onFinished = vi.fn()
   render(<MemoryRouter>
     <BatchProcessor bookId={bookId} bookVersionId="v1" chapters={[]} profiles={[]} onFinished={onFinished} />
   </MemoryRouter>)
+  send(JSON.stringify(data))
+  expect(onFinished).not.toHaveBeenCalled()
   expect(screen.getByTestId('batch-processor')).toBeVisible()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   expect(screen.queryByTestId('batch-progress-panel')).not.toBeInTheDocument()

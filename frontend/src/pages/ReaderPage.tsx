@@ -494,7 +494,8 @@ export default function ReaderPage() {
         </aside>
       }>
         <div className="card ndr-reader-main">
-        {pureReading && <ReaderTaskNotices key={bookId} bookId={bookId} chapters={chapters.data ?? []} />}
+        {pureReading && <ReaderTaskNotices key={bookId} bookId={bookId} chapters={chapters.data ?? []}
+          volumeToc={isVolumeSet ? book.data?.active_version?.toc : undefined} />}
         <section className="ndr-reader-content" data-testid="reader-content" ref={documentRef} onScroll={handleScroll}>
       {notice && (
         <p className="hint" data-testid="reader-notice">

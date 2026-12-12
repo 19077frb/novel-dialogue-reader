@@ -37,6 +37,21 @@ test('多选文件预排卷号，合卷首次展开书签且保留封面和阅�
   await page.getByRole('tab', { name: '目录' }).click()
   await expect(page.getByRole('navigation', { name: '章节导航' })).toContainText('序卷')
   await page.screenshot({ path: info.outputPath('merge-toc.png') })
+
+  // The reader is in the second volume. The background work belongs to the third.
+  const bookId = new URL(page.url()).pathname.split('/')[2]
+  const chapters = (await (await page.request.get(`/api/books/${bookId}/chapters`)).json()).data
+  const target = chapters.at(-1)
+  await page.route('**/api/jobs/queue?*', route => route.fulfill({ json: { data: { items: [{
+    id: 'roster-in-last-volume', kind: 'CHARACTER_ROSTER', state: 'RUNNING',
+    book_id: bookId, chapter_id: target.id, chapter_title: target.title,
+  }] } } }))
+  await page.getByTestId('reader-focus-enter').click()
+  const notice = page.getByTestId('reader-task-notice')
+  await expect(notice).toContainText('卷序3 · 第一章 秋末')
+  await expect(notice).toContainText('人物识别 · 开始处理')
+  await expect(notice).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: info.outputPath('merge-task.png') })
 })
 
 test('书架跨书保留同位置插页进度，合卷首次重开隐藏导航并跳到指定书签', async ({ page }, info) => {
