@@ -1,4 +1,4 @@
-import { revealProfile } from './profiles'
+import { createProfile } from './profiles'
 import { expect, test, type Page } from '@playwright/test'
 
 test('导入自动修复后可检查章节与引号，章节修复排在前面', async ({ page }) => {
@@ -18,14 +18,8 @@ test('导入自动修复后可检查章节与引号，章节修复排在前面',
   await expect(page.getByText('第十卷 序章', { exact: true })).toBeVisible()
 })
 
-async function enableAutomatic(page: Page, name: string, lookAhead: number, concurrency: number) {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(name)
-  await page.getByTestId('profile-protocol').selectOption('fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill('fake-model')
-  await page.getByTestId('profile-save').click()
-  await revealProfile(page, name)
+async function enableAutomatic(page: Page, name: string, lookAhead: number, concurrency: number, script?: string) {
+  await createProfile(page, { name, params: script ? { script } : undefined })
   await page.goto('/settings/general#automatic-settings')
   await page.getByLabel('阅读时自动处理章节（会调用模型）').check()
   await page.getByLabel('提前处理后续章节数').fill(String(lookAhead))
@@ -203,4 +197,104 @@ test('另一标签页可停止自动范围，再仅补做未发送的章节', as
       expect(data.filter((job: { kind: string }) => job.kind === kind)).toHaveLength(2)
     }
   } finally { release() }
+})
+
+for (const width of [1280, 390]) {
+  test(`阅读模式隐藏侧栏后按实际阅读位置自动处理，预载和回看不重复派发（${width}）`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await enableAutomatic(page, `连续阅读模型${width}`, 0, 2)
+    const chapters = ['第一章 河岸', '第二章 归途', '第三章 远山']
+    const story = chapters.flatMap((title, index) => [
+      title, `阿禾说：「这是第${index + 1}次来这里。」`,
+      ...Array.from({ length: 40 }, (_, i) => `他走过第${i + 1}棵树，听见风穿过竹林，纸页轻轻翻动。${width}`),
+    ])
+    await page.getByTestId('import-file-input').setInputFiles({
+      name: `阅读模式自动处理${width}.txt`, mimeType: 'text/plain', buffer: Buffer.from(story.join('\n\n')),
+    })
+    await page.getByTestId('import-submit').click()
+    await expect(page.getByTestId('import-result')).toBeVisible()
+    const requests: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/api\/jobs$|\/character-roster\/analyze$/.test(request.url())) {
+        requests.push(request.url().endsWith('jobs') ? 'dialogue' : 'roster')
+      }
+    })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/books/*/processing-status', async route => { await gate; await route.continue() })
+    await page.getByTestId('book-card').filter({ hasText: `阅读模式自动处理${width}` }).getByRole('link', { name: '开始阅读' }).click()
+    const bookId = page.url().match(/books\/([^/]+)/)?.[1]
+    const states = async () => (await (await page.request.get(`/api/books/${bookId}/chapters`)).json())
+      .data.map((chapter: { dialogue_processed: boolean }) => chapter.dialogue_processed)
+    await page.getByTestId('reader-focus-enter').click()
+    await expect(page.getByTestId('automatic-processing')).toBeAttached()
+    await expect(page.getByTestId('automatic-processing')).toBeHidden()
+    expect(requests).toEqual([])
+    release()
+    await expect.poll(states, { timeout: 30000 }).toEqual([true, false, false])
+    const content = page.getByTestId('reader-content')
+    // A fast machine may have already appended chapter two. Scroll relative
+    // to the end of chapter one, never the end of the entire stream.
+    await page.getByTestId('document-renderer').first().locator('[data-node-id]').last().evaluate(last => {
+      const host = last.closest('.ndr-reader-content')!
+      host.scrollTop += last.getBoundingClientRect().bottom - host.getBoundingClientRect().bottom - 60
+    })
+    const next = page.locator('.ndr-chapter-heading').filter({ hasText: chapters[1] })
+    await expect(next).toBeVisible()
+    const first = (await (await page.request.get(`/api/books/${bookId}/chapters`)).json()).data[0]
+    await expect.poll(async () => {
+      const book = (await (await page.request.get(`/api/books/${bookId}`)).json()).data
+      return book.read_position_cp > first.start_cp && book.read_position_cp < first.end_cp
+    }).toBe(true)
+    await page.waitForTimeout(2200) // Cover a full automatic scheduling interval while preloaded.
+    expect(requests).toEqual(['roster', 'dialogue'])
+    await next.evaluate(el => {
+      const host = el.closest('.ndr-reader-content')!
+      host.scrollTop += el.getBoundingClientRect().top - host.getBoundingClientRect().top + 20
+    })
+    await expect.poll(states, { timeout: 30000 }).toEqual([true, true, false])
+    await content.evaluate(host => { host.scrollTop = 0 })
+    await expect(page.locator('.ndr-chapter-heading').first()).toBeInViewport()
+    await page.getByTestId('reader-focus-exit').click()
+    await expect(page.getByTestId('automatic-processing')).toBeVisible()
+    await expect(page.locator('.ndr-chapter-heading')).toHaveText(chapters[0])
+    await page.waitForTimeout(1000)
+    expect(requests).toEqual(['roster', 'dialogue', 'roster', 'dialogue'])
+  })
+}
+
+test('自动对白超时后阅读页一次点击重试原任务，重开不重复发送', async ({ page }) => {
+  await enableAutomatic(page, '自动重试模型', 0, 1, 'timeout_once')
+  await page.getByTestId('import-file-input').setInputFiles({
+    name: '显式重试.txt', mimeType: 'text/plain', buffer: Buffer.from('第一章 测试超时\n「今天下雪了。」\n'),
+  })
+  await page.getByTestId('import-submit').click()
+  await expect(page.getByTestId('import-result')).toBeVisible()
+  const submissions: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/api\/jobs$|\/character-roster\/analyze$|\/reconcile$/.test(request.url())) {
+      submissions.push(request.url().split('/').at(-1)!)
+    }
+  })
+  await page.getByTestId('book-card').filter({ hasText: '显式重试' }).getByRole('link', { name: '开始阅读' }).click()
+  const automatic = page.getByTestId('automatic-processing')
+  const retry = automatic.getByRole('button', { name: /重试「.*测试超时.*」未完成任务/ })
+  await expect(retry).toBeVisible({ timeout: 20000 })
+  await expect(automatic).toContainText('可能重复计费')
+  expect(submissions).toEqual(['analyze', 'jobs'])
+  const response = page.waitForResponse(r => r.url().endsWith('/reconcile'))
+  await retry.click()
+  const result = await response
+  expect(result.request().postDataJSON()).toEqual({ action: 'retry', expected_calls: 1 })
+  expect(result.ok()).toBeTruthy()
+  const jobId = (await result.json()).data.job_id
+  const read = async () => (await (await page.request.get(`/api/jobs/${jobId}`)).json()).data
+  // Each fresh fake adapter times out once, including the second attempt.
+  await expect.poll(read).toMatchObject({ state: 'NEEDS_RECONCILIATION', calls: 2 })
+  await expect(retry).toBeVisible()
+  await page.reload()
+  await expect(retry).toBeVisible()
+  await page.waitForTimeout(2200)
+  expect(submissions).toEqual(['analyze', 'jobs', 'reconcile'])
+  expect((await read()).calls).toBe(2)
 })

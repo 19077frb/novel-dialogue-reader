@@ -169,6 +169,9 @@ class UsageOut(ApiModel):
 
 class ReconcileIn(ApiModel):
     action: Literal["retry", "keep_unknown"] = "keep_unknown"
+    expected_calls: int | None = Field(
+        default=None, ge=0, description="本次操作看到的原任务调用次数"
+    )
 
 
 class JobRunOut(ApiModel):

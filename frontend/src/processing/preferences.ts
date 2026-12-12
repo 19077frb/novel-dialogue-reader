@@ -1,10 +1,12 @@
 import { useSyncExternalStore } from 'react'
-import type { InferenceOptions } from '../api/types'
+import type { InferenceOptions, ModelProfileOut } from '../api/types'
 import { normalizeStrategy, type DialogueStrategy } from './dialogueStrategy'
 import { getGeneralSettings, subscribeGeneralSettings } from '../settings/preferences'
 
 export const PROCESSING_PREFERENCES_KEY = 'ndr:processing-preferences:v1'
 export interface ProcessingPreferences {
+  /** Derived from the selected model for this batch, never a saved user setting. */
+  rosterOutputLimit?: number
   rosterRepairEnabled: boolean
   maxRosterRepairs: number
   dialogueStrategy: DialogueStrategy
@@ -64,9 +66,27 @@ export function rosterRepairOptions(preferences: ProcessingPreferences) {
     maxFormatRetries: preferences.maxFormatRetries ?? 1,
   } : {}
 }
+export function isOfficialFlash(protocol: string, baseUrl: string, model: string) {
+  return protocol === 'chat-completions-compatible'
+    && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(baseUrl?.trim())
+    && ['deepseek-flash', 'deepseek-v4-flash'].includes(model?.trim())
+}
+
+export function withRosterLimit(preferences: ProcessingPreferences, profile?: ModelProfileOut): ProcessingPreferences {
+  if (!profile) return preferences
+  const limit = profile.params?.max_tokens
+  const thinking = profile.params?.thinking as { type?: string } | undefined
+  const mode = preferences.thinkingMode === 'default' ? thinking?.type : preferences.thinkingMode
+  if (typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0) {
+    return { ...preferences, rosterOutputLimit: limit }
+  }
+  return mode !== 'disabled' && isOfficialFlash(profile.protocol, profile.base_url, profile.model)
+    ? { ...preferences, rosterOutputLimit: 32000 } : preferences
+}
+
 /** Heuristic only: reasoning/output/error feedback may cost more than this estimate. */
 export function estimateRosterTokens(characters: number, preferences: ProcessingPreferences): number {
-  const base = Math.max(1, characters) + 2000
+  const base = Math.max(1, characters) + (preferences.rosterOutputLimit ?? 2000)
   return preferences.rosterRepairEnabled === true
     ? base * (1 + (preferences.maxRosterRepairs ?? 1) + (preferences.maxFormatRetries ?? 1)) : base
 }

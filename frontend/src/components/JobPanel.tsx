@@ -23,7 +23,7 @@ import { Button } from './ui/button'
 export const JOB_STATE_LABELS: Record<string, string> = {
   QUEUED: '排队中', RUNNING: '处理中', PAUSING: '正在停止', PAUSED: '已暂停',
   PARTIAL: '部分完成', COMPLETED: '已完成', FAILED: '失败',
-  BUDGET_EXHAUSTED: '额度已用完', NEEDS_RECONCILIATION: '结果未知，需确认',
+  BUDGET_EXHAUSTED: '额度已用完', NEEDS_RECONCILIATION: '结果未知',
 }
 export const JOB_KIND_LABELS: Record<string, string> = {
   IMPORT: '导入', INFERENCE: '对白归属', CHARACTER_ROSTER: '人物识别',
@@ -65,7 +65,7 @@ export interface JobPanelProps {
  *
  * - 展示的都是后端真实结算值：`calls` 是真实调用次数，`cached_windows` 是缓存命中窗口数。
  * - 恢复动作完全来自 `GET /api/jobs/{id}/recovery`：前端不自己推断，也不隐藏「可能计费」提示。
- * - 未知结果不会自动重发：只有用户点「确认重发」才会回到队列。
+ * - 未知结果不会自动重发：只有用户点「重试原任务」才会回到队列。
  */
 export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
   const queryClient = useQueryClient()
@@ -98,8 +98,8 @@ export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
       if (value === 'pause') await pauseJob(jobId)
       else if (value === 'resume') await resumeJob(jobId)
       else if (value === 'run') await runJobNow(jobId)
-      else if (value === 'reconcile_keep') await reconcileJob(jobId, 'keep_unknown')
-      else if (value === 'reconcile_retry') await reconcileJob(jobId, 'retry')
+      else if (value === 'reconcile_keep') await reconcileJob(jobId, 'keep_unknown', job.data?.calls)
+      else if (value === 'reconcile_retry') await reconcileJob(jobId, 'retry', job.data?.calls)
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.job(jobId) })
@@ -209,7 +209,7 @@ export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
                   title={action.isPending ? '任务操作正在提交，请等待提交完成。' : item.detail}
                 >
                   {item.label}
-                  {item.paid ? '（可能计费）' : ''}
+                  {item.action === 'reconcile_retry' ? '（可能重复计费）' : item.paid ? '（可能计费）' : ''}
                 </Button>
               ),
             )}

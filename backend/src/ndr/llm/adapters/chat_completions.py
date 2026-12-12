@@ -171,8 +171,8 @@ class ChatCompletionsAdapter:
                      "等待连接" if isinstance(exc, httpx.PoolTimeout) else "请求")
             raise ProviderError(
                 ProviderErrorKind.TIMEOUT,
-                f"{stage}超时（{self._timeout} 秒）；结果未知，请先核对原任务。"
-                "若模型思考耗时较长，可在模型配置中增加请求超时，用于后续新任务",
+                f"{stage}超时（{self._timeout} 秒），结果未知。"
+                "可在「模型配置」中调高请求超时。重试可能重复计费。",
                 details={"stage": "http_request", "endpoint": self.endpoint,
                          "timeout_type": type(exc).__name__,
                          "timeout_seconds": self._timeout,
@@ -268,7 +268,15 @@ class ChatCompletionsAdapter:
         """脱敏后的响应片段：真实提供方出错时，这是唯一能定位问题的线索。"""
 
         try:
-            return sanitize(json.dumps(data, ensure_ascii=False))
+            def omit_reasoning(value):
+                if isinstance(value, dict):
+                    return {k: omit_reasoning(v) for k, v in value.items()
+                            if k != "reasoning_content"}
+                if isinstance(value, list):
+                    return [omit_reasoning(v) for v in value]
+                return value
+
+            return sanitize(json.dumps(omit_reasoning(data), ensure_ascii=False))
         except (TypeError, ValueError):
             return ""
 
@@ -331,18 +339,9 @@ class ChatCompletionsAdapter:
                 details["finish_reason"] = finish_reason
             if isinstance(reasoning, str) and reasoning.strip():
                 details["reasoning_chars"] = len(reasoning)
-                details["reasoning_snippet"] = sanitize(reasoning, limit=120)
-                hint += (
-                    "：正文为空，但 reasoning_content 有内容（推理内容占了输出；"
-                    "可换非推理模型，或按网关文档关闭思考/提高输出上限）"
-                )
+                hint += "，仅返回思考内容（reasoning_content）"
             if finish_reason == "length":
-                hint += (
-                    "；finish_reason=length 表示输出预算被用完（推理模型常把 token 花在思考上），"
-                    "请核对本次请求的输出上限与模型/网关支持的上限，"
-                    "必要时在「模型配置 → 生成参数」调整 max_tokens 或思考设置；"
-                    "本次累计 Token 限额与单次输出上限不是同一项"
-                )
+                hint += "，输出被截断（finish_reason=length），请核对输出上限 max_tokens"
             raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, hint, details=details)
         return text
 
@@ -496,7 +495,7 @@ class ChatCompletionsAdapter:
 
     def _redact_diagnostics(self, details: dict[str, Any]) -> None:
         # 只替换外来文本。保留内部错误分类、截断标记和真实计量，以便调度与恢复。
-        for key in ("body", "endpoint", "reasoning_snippet", "stop_reason", "finish_reason"):
+        for key in ("body", "endpoint", "stop_reason", "finish_reason"):
             if key == "finish_reason" and details.get(key) == "length":
                 continue
             if key in details:

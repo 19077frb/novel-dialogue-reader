@@ -3661,6 +3661,11 @@ export interface components {
              * @enum {string}
              */
             action: "retry" | "keep_unknown";
+            /**
+             * Expected Calls
+             * @description 本次操作看到的原任务调用次数
+             */
+            expected_calls?: number | null;
         };
         /** RecoveryActionOut */
         RecoveryActionOut: {

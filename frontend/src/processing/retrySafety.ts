@@ -3,12 +3,24 @@ import type { JobDetailOut } from '../api/types'
 /** Only the original job may reconcile an uncertain call or commit a returned result. */
 export function recoveryHint(job: JobDetailOut): string | null {
   if (job.state === 'NEEDS_RECONCILIATION') {
-    return `原任务结果尚不明确，请先在任务详情核实（${job.id}）。`
+    return '原请求结果尚不明确。可直接重试，服务商可能重复计费。'
   }
   const receipts = job.checkpoint?.dialogue_receipts
   if (['FAILED', 'PAUSED', 'PARTIAL'].includes(job.state) && job.progress?.stage !== 'output_rejected'
     && receipts && typeof receipts === 'object' && Object.keys(receipts).length) {
     return `已有对白返回，请先在任务详情选择“恢复已返回结果并继续”（${job.id}）。`
+  }
+  return null
+}
+
+/** Preserve the original failure for an explicit retry, but stop new dispatch. */
+export function dispatchBlock(job: JobDetailOut): string | null {
+  const hint = recoveryHint(job)
+  if (hint) return hint
+  if (job.progress?.stage === 'output_rejected'
+      && (job.progress.output_truncated === true
+        || /finish_reason=length|输出已被截断/.test(job.last_error ?? ''))) {
+    return `${job.last_error || '模型输出被截断，请检查单次输出上限。'} 后续任务已停止派发。`
   }
   return null
 }

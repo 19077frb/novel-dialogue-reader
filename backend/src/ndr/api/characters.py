@@ -276,6 +276,7 @@ def analyze_character_roster_route(
             raise ApiError.not_found("模型配置不存在", profile_id=payload.profile_id)
         job, created = create_roster_job(
             session,
+            settings=settings,
             book=book,
             version=version,
             chapter=chapter,

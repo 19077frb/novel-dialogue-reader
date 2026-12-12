@@ -368,8 +368,13 @@ def _run_character_roster_job(
         budget = json.loads(job.budget_json or "{}")
         max_input_tokens = budget.get("max_input_tokens")
         estimated_tokens = sum(estimate_tokens(message["content"]) for message in messages)
-        if (not restored and max_input_tokens is not None
-                and estimated_tokens + ROSTER_MAX_TOKENS > int(max_input_tokens)):
+        configured = (snapshot.get("params") or {}).get("max_tokens")
+        output_limit = (configured if type(configured) is int and configured > 0
+                        else ROSTER_MAX_TOKENS)
+        remaining = (int(max_input_tokens) - estimated_tokens
+                     if max_input_tokens is not None else None)
+        if (not restored and remaining is not None
+                and remaining < min(ROSTER_MAX_TOKENS, output_limit)):
             job.state = JobState.BUDGET_EXHAUSTED
             job.last_error = "剩余 Token 额度不足以分析本章人物"
             job.progress_json = json.dumps({"stage": "budget_exhausted"}, ensure_ascii=False)
@@ -386,8 +391,12 @@ def _run_character_roster_job(
     started = time.monotonic()
     request_payload = {
         "task": "roster", "roster_protocol": protocol, "messages": messages,
-        "max_tokens": ROSTER_MAX_TOKENS, "json_object": True, "target_quote_ids": [],
+        "max_tokens": output_limit, "json_object": True, "target_quote_ids": [],
     }
+    if remaining is not None and remaining < output_limit:
+        # A profile value normally wins over the request fallback. Respect the
+        # smaller reservation when the batch has a finite remaining allowance.
+        request_payload["max_tokens_override"] = remaining
     from ..storage.run_archive import save_run_archive
     if restored:
         _, archive, allowed_character_ids = restored
@@ -507,7 +516,7 @@ def _run_character_roster_job(
                 if (call_stage == "validation" and isinstance(exc, ValueError)
                         or isinstance(exc, ProviderError)
                         and exc.kind is ProviderErrorKind.INVALID_OUTPUT):
-                    pause_for_output(job, str(exc), calls=1)
+                    pause_for_output(job, str(exc), error=exc, calls=1)
                     outcome.state = job.state
                 session.commit()
             outcome.errors.append("invalid_model_output")

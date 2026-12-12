@@ -64,7 +64,7 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
     || session.blocked || !preferences.profileId) return
   if (signal?.aborted) return
   if (!appending && allowance?.blocked) {
-    session.message = '上次自动处理未完成，请先查看任务详情。核实后可重试未完成任务，或刷新额度并重试。'
+    session.message = '上次自动处理未完成。可在目录中重试失败章节，已完成的结果会保留。'
     return
   }
   if (preferences.tokenLimit !== null && allowance?.unknownRuns) {
@@ -104,7 +104,7 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
       }
       if (chapter.dialogue_processed || session.attempted.has(`${bookVersionId}:${chapter.id}`)) return false
       if (allowance?.unresolved?.includes(chapter.id) || hasUnresolvedChapterResult(bookId, bookVersionId, chapter.id)) {
-        session.message = '本章请求结果尚不明确，请在预览与处理中查看任务详情后恢复。'
+        session.message = '本章请求结果尚不明确，未自动重发。可在目录或任务队列中重试，可能重复计费。'
         return false
       }
       return true
@@ -160,7 +160,10 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
         releasePlanning()
       },
       initialSpent: session.spent, initialTotalSpent: allowance?.totalSpent, initialUnknownRuns: allowance?.unknownRuns, onUsage: spent => { session.spent = spent },
-      onError: message => { if (message) { session.blocked = true; session.message = message } },
+      onError: message => {
+        session.blocked = Boolean(message)
+        if (message) session.message = message
+      },
       onProgress: message => { session.message = message }, onFinished })
   } catch (reason) {
     if (stale()) return

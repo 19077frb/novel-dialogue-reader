@@ -5,9 +5,9 @@ import { fetchProfiles, profileKeys } from '../api/profiles'
 import { queryKeys } from '../api/books'
 import { ReadErrorNotice } from './ReadErrorNotice'
 import { OperationTimer } from './OperationTimer'
-import { useBatchProgress } from './BatchProcessor'
+import { BatchRetryControls, isAutomaticBatch, useBatchProgress } from './BatchProcessor'
 import { useGeneralSettings, updateGeneralSettings } from '../settings/preferences'
-import { useProcessingPreferences } from '../processing/preferences'
+import { useProcessingPreferences, withRosterLimit } from '../processing/preferences'
 import { autoBusy, autoMessage, resetAutomaticProcessing, scheduleAutomaticProcessing, stopAutomaticProcessing } from '../processing/autoProcessing'
 
 export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosingVolume = false }: {
@@ -24,8 +24,9 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosing
     if (choosingVolume || !settings.autoProcessing || !bookVersionId || !chapterId) return
     const controller = new AbortController()
     const tick = () => {
-      if (profiles.data?.some(profile => profile.id === preferences.profileId)) {
-        void scheduleAutomaticProcessing(bookId, bookVersionId, chapterId, settings.lookAheadChapters, preferences,
+      const profile = profiles.data?.find(candidate => candidate.id === preferences.profileId)
+      if (profile) {
+        void scheduleAutomaticProcessing(bookId, bookVersionId, chapterId, settings.lookAheadChapters, withRosterLimit(preferences, profile),
           () => { void client.invalidateQueries({ queryKey: queryKeys.chapters(bookId) }) }, controller.signal)
       }
       setMessage(autoMessage(bookId)); setBusy(autoBusy(bookId))
@@ -35,6 +36,8 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosing
     return () => { controller.abort(); window.clearTimeout(initial); window.clearInterval(timer) }
   }, [bookId, bookVersionId, chapterId, choosingVolume, settings.autoProcessing, settings.lookAheadChapters, preferences, profiles.data, client])
   if (!settings.autoProcessing) return null
+  const failed = !progress.running && !choosingVolume && progress.tasks.find(task => task.state === 'failed')
+  const retry = failed && isAutomaticBatch(bookId, bookVersionId) ? failed : undefined
   const resetLocked = busy || progress.running || choosingVolume
   const resetReason = choosingVolume ? '请先选择阅读起点。' : resetLocked ? '请等待本书正在处理的任务结束，或先停止处理。' : undefined
   return <section className="card" data-testid="automatic-processing">
@@ -46,6 +49,7 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosing
     <p role="status">{choosingVolume ? '选好书签、章节或开始阅读后再处理。' : message || '等待空闲任务位置…'}</p>
     <OperationTimer startedAt={progress.startedAt} finishedAt={progress.finishedAt}
       completed={progress.tasks.filter(task => task.state === 'completed').length} total={progress.tasks.length} />
+    {retry && <BatchRetryControls bookId={bookId} taskId={retry.id} chapterRetry />}
     <button className="ndr-danger" onClick={() => { stopAutomaticProcessing(); updateGeneralSettings({ autoProcessing: false }) }}>停止自动处理</button>
     <button title={resetReason} disabled={resetLocked} onClick={() => {
       try {
@@ -53,7 +57,7 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosing
       } catch (error) {
         setMessage(error instanceof Error ? error.message : '刷新额度失败，请先检查任务队列。')
       }
-    }}>刷新额度并重试</button>
+    }}>{retry && !retry.retryable ? '刷新额度并跳过结果未知的章节' : '刷新额度并重试'}</button>
     {resetReason && <p className="hint">{resetReason}</p>}
   </section>
 }

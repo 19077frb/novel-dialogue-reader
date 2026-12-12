@@ -37,7 +37,7 @@ const JOB = jobFixture({
 const RECOVERY = {
   job_id: 'j1',
   state: 'NEEDS_RECONCILIATION',
-  summary: '有 2 次调用结果未知：系统**不会**自动重发，请选择保留未知或确认重发。',
+  summary: '有 2 次调用结果未知：系统**不会**自动重发，请选择保留未知或直接重试。',
   actions: [
     {
       action: 'reconcile_keep',
@@ -48,7 +48,7 @@ const RECOVERY = {
     },
     {
       action: 'reconcile_retry',
-      label: '确认重发这些窗口',
+      label: '重试原任务',
       detail: '窗口会回到队列并重新调用模型。',
       paid: true,
       endpoint: 'POST /api/jobs/{id}/reconcile',
@@ -177,7 +177,7 @@ describe('JobPanel', () => {
   it('显示真实计数、未知用量、退避建议与后端给出的恢复动作', async () => {
     renderWithProviders(<JobPanel jobId="j1" />)
 
-    expect(await screen.findByTestId('job-state')).toHaveTextContent('结果未知，需确认')
+    expect(await screen.findByTestId('job-state')).toHaveTextContent('结果未知')
     expect(screen.getByTestId('job-calls')).toHaveTextContent('3')
     expect(screen.getByTestId('job-cached-windows')).toHaveTextContent('1')
     expect(screen.getByTestId('job-unknown-usage')).toHaveTextContent('2')
@@ -185,7 +185,7 @@ describe('JobPanel', () => {
     expect(screen.getByTestId('recovery-retry-after')).toHaveTextContent('4')
 
     // 付费动作必须显式标注
-    expect(screen.getByTestId('job-action-reconcile_retry')).toHaveTextContent('可能计费')
+    expect(screen.getByTestId('job-action-reconcile_retry')).toHaveTextContent('可能重复计费')
     expect(screen.getByTestId('job-action-reconcile_keep')).not.toHaveTextContent('可能计费')
   })
 
@@ -197,16 +197,16 @@ describe('JobPanel', () => {
     expect(screen.getByTestId('job-action-reconcile_keep')).toBeEnabled()
   })
 
-  it('保留未知与确认重发分别调用 reconcile 的不同动作', async () => {
+  it('保留未知与直接重试分别调用 reconcile 的不同动作', async () => {
     vi.mocked(jobsApi.reconcileJob).mockResolvedValue({})
     renderWithProviders(<JobPanel jobId="j1" />)
     await screen.findByTestId('job-recovery')
 
     await userEvent.click(screen.getByTestId('job-action-reconcile_keep'))
-    await waitFor(() => expect(jobsApi.reconcileJob).toHaveBeenCalledWith('j1', 'keep_unknown'))
+    await waitFor(() => expect(jobsApi.reconcileJob).toHaveBeenCalledWith('j1', 'keep_unknown', JOB.calls))
 
     await userEvent.click(screen.getByTestId('job-action-reconcile_retry'))
-    await waitFor(() => expect(jobsApi.reconcileJob).toHaveBeenCalledWith('j1', 'retry'))
+    await waitFor(() => expect(jobsApi.reconcileJob).toHaveBeenCalledWith('j1', 'retry', JOB.calls))
   })
 
   it('暂停动作直接调用 pause 接口', async () => {
