@@ -1443,6 +1443,8 @@ export interface components {
             read_position_cp: number;
             /** Read Position Version Id */
             read_position_version_id?: string | null;
+            /** Read Position Chapter Id */
+            read_position_chapter_id?: string | null;
             /** Last Read Chapter Title */
             last_read_chapter_title?: string | null;
             /** @default initial */
@@ -3462,6 +3464,8 @@ export interface components {
             book_version_id: string;
             /** Read Position Cp */
             read_position_cp: number;
+            /** Read Position Chapter Id */
+            read_position_chapter_id?: string | null;
             /** @default initial */
             reading_mode: components["schemas"]["ReadingMode"];
             /** Expected Version */
@@ -3475,6 +3479,8 @@ export interface components {
             book_version_id: string;
             /** Read Position Cp */
             read_position_cp: number;
+            /** Read Position Chapter Id */
+            read_position_chapter_id?: string | null;
             reading_mode: components["schemas"]["ReadingMode"];
             /** Version */
             version: number;

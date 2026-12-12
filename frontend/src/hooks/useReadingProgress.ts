@@ -5,8 +5,9 @@ import { fetchBook, queryKeys, saveReadingProgress } from '../api/books'
 import { ApiError } from '../api/client'
 import type { BookOut, ReadingMode } from '../api/types'
 
-type Position = { cp: number; mode: ReadingMode }
-const samePosition = (a: Position | null, b: Position | null) => a !== null && b !== null && a.cp === b.cp && a.mode === b.mode
+type Position = { cp: number; mode: ReadingMode; chapterId?: string }
+const samePosition = (a: Position, b: Position | null) =>
+  b !== null && a.cp === b.cp && a.mode === b.mode && a.chapterId === b.chapterId
 
 /** 串行写入，滚动合并为最后一个位置；每次使用上次写入返回的新版本。 */
 export function useReadingProgress(bookId: string, book: BookOut | undefined, onError: (message: string | null) => void) {
@@ -26,7 +27,9 @@ export function useReadingProgress(bookId: string, book: BookOut | undefined, on
   current.current = session
   if (book && (!session.book || book.version >= session.book.version)) {
     if (session.book && book.version > session.book.version &&
-        (book.read_position_cp !== session.book.read_position_cp || book.reading_mode !== session.book.reading_mode)) session.saved = null
+        (book.read_position_cp !== session.book.read_position_cp ||
+          book.read_position_chapter_id !== session.book.read_position_chapter_id ||
+          book.reading_mode !== session.book.reading_mode)) session.saved = null
     session.book = book
   }
 
@@ -43,6 +46,7 @@ export function useReadingProgress(bookId: string, book: BookOut | undefined, on
     try {
       const send = () => saveReadingProgress(session.bookId, {
         bookVersionId: session.targetVersion!, readPositionCp: input.cp,
+        readPositionChapterId: input.chapterId,
         readingMode: input.mode, expectedVersion: session.book!.version,
       })
       let result
@@ -63,8 +67,12 @@ export function useReadingProgress(bookId: string, book: BookOut | undefined, on
         session.saved = null
         if (!session.blocked) session.pending ??= input
       } else {
-        session.saved = { cp: result.read_position_cp, mode: result.reading_mode }
-        const next = { ...session.book!, read_position_cp: result.read_position_cp, reading_mode: result.reading_mode, version: result.version, read_position_version_id: result.book_version_id }
+        const { read_position_cp: cp, reading_mode: mode, read_position_chapter_id: chapter } = result
+        session.saved = { cp, mode, chapterId: chapter ?? undefined }
+        const next = {
+          ...session.book!, read_position_cp: cp, reading_mode: mode, version: result.version,
+          read_position_version_id: result.book_version_id, read_position_chapter_id: chapter,
+        }
         session.book = next
         if (current.current === session && !session.detached) client.setQueryData(queryKeys.book(session.bookId), next)
       }
@@ -85,10 +93,10 @@ export function useReadingProgress(bookId: string, book: BookOut | undefined, on
       }
     }
   }, [session, client])
-  const persist = useCallback((cp: number, mode: ReadingMode, immediate = false) => {
+  const persist = useCallback((input: Position, immediate = false) => {
     if (session.blocked) return
     clearTimeout(session.timer)
-    session.pending = { cp, mode }
+    session.pending = input
     session.retries = 0
     // Returning to the saved position cancels an unsent scroll. An in-flight
     // different position still needs a compensating write after it completes.

@@ -9,7 +9,7 @@ import * as bookmarksApi from '../src/api/bookmarks'
 import * as batch from '../src/components/BatchProcessor'
 import * as automatic from '../src/processing/autoProcessing'
 import type { ChapterOut, ContentNodeOut } from '../src/api/types'
-import ReaderPage, { findCurrentStartCp } from '../src/pages/ReaderPage'
+import ReaderPage, { findReadingAnchor } from '../src/pages/ReaderPage'
 import { bookFixture, quoteFixture } from './fixtures'
 import { renderRoute } from './helpers'
 import { updateGeneralSettings } from '../src/settings/preferences'
@@ -872,6 +872,35 @@ describe('ReaderPage', () => {
     expect(screen.getByRole('button', { current: true })).toHaveTextContent('第二章')
   })
 
+  it.each([
+    [null, null, true, '', 'cover'],
+    ['v1', null, true, '', 'cover'],
+    ['v1', 'plate', true, '', 'plate'],
+    ['v1', 'c1', true, '', 'c1'],
+    ['v1', 'plate', false, '', 'cover'],
+    ['old', 'plate', true, '', 'cover'],
+    ['v1', 'plate', true, '?chapterId=cover&positionCp=0', 'cover'],
+  ] as const)('共用起点时按进度与显式跳转定位（%s, %s, %s, %s）', async (version, chapter, resume, query, expected) => {
+    vi.mocked(booksApi.fetchBook).mockResolvedValue({
+      ...BOOK, read_position_cp: 0, read_position_version_id: version, read_position_chapter_id: chapter,
+    })
+    vi.mocked(booksApi.fetchChapters).mockResolvedValue([
+      { ...CHAPTERS[0], id: 'cover', title: '封面', end_cp: 0 },
+      { ...CHAPTERS[0], id: 'plate', title: '插页', ordinal: 1, end_cp: 0 },
+      { ...CHAPTERS[0], ordinal: 2 },
+    ])
+    act(() => updateGeneralSettings({ resumeReading: resume }))
+    try {
+      renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read' + query)
+      await waitFor(() => expect(booksApi.fetchContent).toHaveBeenCalledWith('b1',
+        expect.objectContaining({ chapterId: expected }), expect.anything()))
+      if (query) await waitFor(() => expect(booksApi.saveReadingProgress).toHaveBeenCalledWith('b1',
+        expect.objectContaining({ readPositionChapterId: expected, readPositionCp: 0 })))
+    } finally {
+      act(() => updateGeneralSettings({ resumeReading: true }))
+    }
+  })
+
   it('无效或外书章节链接回退到本书书签章节', async () => {
     renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read?chapterId=foreign-chapter')
     expect(await screen.findByText(/第二章的正文/)).toBeInTheDocument()
@@ -887,6 +916,7 @@ describe('ReaderPage', () => {
     expect(booksApi.saveReadingProgress).toHaveBeenCalledWith('b1', {
       bookVersionId: 'v1',
       readPositionCp: 0,
+      readPositionChapterId: 'c1',
       readingMode: 'initial',
       expectedVersion: 3,
     })
@@ -950,17 +980,17 @@ describe('ReaderPage', () => {
     )
   })
 
-  it('findCurrentStartCp 取第一个进入视口的节点', () => {
+  it('findReadingAnchor 取第一个进入视口的节点', () => {
     const make = (top: number, startCp: number) =>
       ({
         getBoundingClientRect: () => ({ top }),
         dataset: { startCp: String(startCp) },
       }) as unknown as HTMLElement
 
-    expect(findCurrentStartCp([])).toBeNull()
-    expect(findCurrentStartCp([make(-50, 5), make(10, 20)])).toBe(20)
-    expect(findCurrentStartCp([make(-50, 5), make(-10, 9)])).toBe(9)
+    expect(findReadingAnchor([])).toBeNull()
+    expect(findReadingAnchor([make(-50, 5), make(10, 20)])?.cp).toBe(20)
+    expect(findReadingAnchor([make(-50, 5), make(-10, 9)])?.cp).toBe(9)
     const partiallyVisible = { getBoundingClientRect: () => ({ top: -50, bottom: 30 }), dataset: { startCp: '5' } } as unknown as HTMLElement
-    expect(findCurrentStartCp([partiallyVisible, make(40, 20)])).toBe(5)
+    expect(findReadingAnchor([partiallyVisible, make(40, 20)])?.cp).toBe(5)
   })
 })

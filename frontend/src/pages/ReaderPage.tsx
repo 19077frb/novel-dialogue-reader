@@ -42,22 +42,30 @@ import { ReadErrorNotice } from '../components/ReadErrorNotice'
 import { SpeakerLegend } from '../components/SpeakerLegend'
 import { AutomaticProcessing } from '../components/AutomaticProcessing'
 
+type ReadingTarget = { cp: number; source: 'resume' | 'bookmark' | 'chapter' }
+
 function ReaderBatchMessage({ bookId }: { bookId: string }) {
   const message = useBatchMessage(bookId)
   return message ? <p className="hint" data-testid="reader-batch-progress">{message}</p> : null
 }
 
-/** 找到视口内第一个节点对应的起点；用于保存阅读位置（纯函数，便于测试）。 */
-export function findCurrentStartCp(nodes: HTMLElement[], clipTop = 0): number | null {
-  if (nodes.length === 0) return null
-  for (const node of nodes) {
+/** 连续阅读中，封面、插页和正文可能共享一个字符位置，必须保留节点所属章节。 */
+export function findReadingAnchor(nodes: ArrayLike<HTMLElement>, clipTop = 0) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]
     const rect = node.getBoundingClientRect()
-    const top = rect.top
-    const raw = node.dataset.startCp
-    if ((top >= clipTop || rect.bottom > clipTop) && raw !== undefined) return Number(raw)
+    if (rect.top >= clipTop || rect.bottom > clipTop || i === nodes.length - 1) {
+      const cp = Number(node.dataset.startCp)
+      if (Number.isInteger(cp)) return { cp, chapterId: node.dataset.chapterId }
+    }
   }
-  const last = nodes[nodes.length - 1]?.dataset.startCp
-  return last !== undefined ? Number(last) : null
+  return null
+}
+
+function visibleAnchor(container: HTMLElement) {
+  const bounds = container.getBoundingClientRect()
+  if (bounds.top >= window.innerHeight || bounds.bottom < 0) return null
+  return findReadingAnchor(container.querySelectorAll<HTMLElement>('[data-node-id]'), Math.max(0, bounds.top))
 }
 
 /**
@@ -71,11 +79,8 @@ export default function ReaderPage() {
   const [searchParams] = useSearchParams()
   const requestedChapterId = searchParams.get('chapterId')
   const requestedPosition = searchParams.get('positionCp')
-  const [resumeCp, setResumeCp] = useState<number | null>(null)
-  const [resumeExplicit, setResumeExplicit] = useState(false)
-  const [resumeRequestKey, setResumeRequestKey] = useState<string | null>(null)
-  const restoredRef = useRef<string | null>(null)
-  const chapterNavigationRequest = useRef(0)
+  const [readingTarget, setReadingTarget] = useState<ReadingTarget | null>(null)
+  const restoredRef = useRef<ReadingTarget | null>(null)
   const initializedChapterRef = useRef<string | null>(null)
   const queryClient = useQueryClient()
   const batchChapterProgress = useBatchChapterProgress(bookId)
@@ -151,20 +156,27 @@ export default function ReaderPage() {
   // Each real navigation may repeat a bookmark URL; data refreshes must not
   // reinitialize it or override later manual chapter selections.
   useEffect(() => {
-    const key = JSON.stringify([bookId, requestedChapterId, requestedPosition, location.key])
+    const key = JSON.stringify([bookId, book.data?.active_version_id, requestedChapterId, requestedPosition, location.key])
     if (!book.data || !chapters.data?.length || initializedChapterRef.current === key) return
-    const position = !getGeneralSettings().resumeReading || (book.data.read_position_version_id && book.data.read_position_version_id !== book.data.active_version_id) ? 0 : book.data.read_position_cp
-    const match =
-      chapters.data.find((chapter) => chapter.id === requestedChapterId) ??
-      chapters.data.find((chapter) => position >= chapter.start_cp && position < chapter.end_cp) ??
-      chapters.data[0]
+    const saved = book.data
+    const resume = getGeneralSettings().resumeReading &&
+      (!saved.read_position_version_id || saved.read_position_version_id === saved.active_version_id)
+    const explicit = chapters.data.find(chapter => chapter.id === requestedChapterId)
+    const requestedCp = requestedPosition === null ? null : Number(requestedPosition)
+    const byPosition = !requestedChapterId && requestedCp !== null && Number.isInteger(requestedCp)
+    const position = byPosition ? requestedCp : resume ? saved.read_position_cp : 0
+    const previous = resume && !byPosition && saved.read_position_chapter_id
+      ? chapters.data.find(chapter => chapter.id === saved.read_position_chapter_id)
+      : null
+    // A new book starts with its first chapter, even when only a later chapter contains text at 0.
+    const match = explicit ?? previous ?? (position > 0
+      ? chapters.data.find(chapter => chapter.start_cp <= position && position < chapter.end_cp)
+      : null) ?? chapters.data[0]
     initializedChapterRef.current = key
-    setChapterId(match ? match.id : null)
-    const target = requestedPosition !== null ? Number(requestedPosition) : requestedChapterId ? null : position
-    setResumeCp(match && target !== null && Number.isInteger(target) && target >= match.start_cp && target < match.end_cp ? target : null)
-    setResumeExplicit(requestedPosition !== null)
-    setResumeRequestKey(key)
-    restoredRef.current = null
+    setChapterId(match.id)
+    const target = explicit || byPosition ? requestedCp : position > match.start_cp ? position : null
+    const valid = target !== null && Number.isInteger(target) && target >= match.start_cp && target <= match.end_cp
+    setReadingTarget(valid ? { cp: target, source: explicit || byPosition ? 'bookmark' : 'resume' } : null)
   }, [bookId, requestedChapterId, requestedPosition, location.key, book.data, chapters.data])
 
   useEffect(() => {
@@ -201,18 +213,23 @@ export default function ReaderPage() {
   onError: (error) => setNotice(`添加书签失败：${error.message}`) })
 
   useEffect(() => {
-    const key = `${resumeRequestKey}:${chapterId}:${resumeCp}`
-    if (resumeCp === null || !nodes.length || restoredRef.current === key) return
+    if (!readingTarget || !nodes.length || restoredRef.current === readingTarget) return
+    const { cp: resumeCp, source } = readingTarget
     const paragraph = Array.from(documentRef.current?.querySelectorAll<HTMLElement>('[data-paragraph-start]') ?? [])
       .find(item => Number(item.dataset.paragraphStart) <= resumeCp && Number(item.dataset.paragraphEnd) > resumeCp)
     const target = paragraph ?? Array.from(documentRef.current?.querySelectorAll<HTMLElement>('[data-node-id]') ?? [])
-      .find(node => Number(node.dataset.endCp) > resumeCp && Number(node.dataset.startCp) <= resumeCp)
+      .find(node => Number(node.dataset.startCp) === resumeCp ||
+        (Number(node.dataset.startCp) < resumeCp && Number(node.dataset.endCp) > resumeCp))
     if (target && documentRef.current) {
-      restoredRef.current = key
+      restoredRef.current = readingTarget
       const container = documentRef.current
-      if (resumeExplicit) {
+      if (source !== 'resume') {
         // A bookmark or directory target is an explicit request to reveal that text.
         target.scrollIntoView?.({ block: 'start' })
+        if (chapterId && source === 'bookmark') {
+          // A short chapter or a full-page illustration may not generate a scroll event.
+          persist({ cp: resumeCp, chapterId, mode: readingMode }, true)
+        }
       } else if (['auto', 'scroll'].includes(getComputedStyle(container).overflowY)) {
         // Restore text inside its own viewport, keeping the page header in place.
         container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - container.clientTop
@@ -221,7 +238,7 @@ export default function ReaderPage() {
     else if (content.data?.chapter_id === chapterId && content.data.next_cursor && !content.isFetching) {
       setCursor(content.data.next_cursor)
     }
-  }, [nodes, chapterId, resumeCp, resumeRequestKey, resumeExplicit, content.data, content.isFetching])
+  }, [nodes, chapterId, readingTarget, content.data, content.isFetching, persist, readingMode, setCursor])
 
   // 初读 horizon：本章末端。
   // 后文才出现的证据不会提前着色，也不会提前把两个声音合成同一个颜色。
@@ -293,18 +310,11 @@ export default function ReaderPage() {
   const handleScroll = useCallback(() => {
     const container = documentRef.current
     if (!container || container.dataset.layoutAdjusting === 'true') return
-    const bounds = container.getBoundingClientRect()
-    if (bounds.top >= window.innerHeight || bounds.bottom < 0) return
-    const elements = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-node-id]'),
-    ) as HTMLElement[]
-    const startCp = findCurrentStartCp(elements, Math.max(0, bounds.top))
-    if (pureReading && startCp !== null) {
-      const visibleChapter = chapters.data?.find(chapter => startCp >= chapter.start_cp && startCp < chapter.end_cp)
-      if (visibleChapter) setVisibleChapterId(visibleChapter.id)
-    }
-    if (startCp !== null && !content.isFetching && content.data?.chapter_id === chapterId && !chapterTopPending.current) persist(startCp, readingMode)
-  }, [persist, readingMode, content.isFetching, content.data, chapterId, pureReading, chapters.data])
+    const anchor = visibleAnchor(container)
+    if (!anchor || content.isFetching || content.data?.chapter_id !== chapterId || chapterTopPending.current) return
+    if (pureReading && anchor.chapterId) setVisibleChapterId(anchor.chapterId)
+    persist({ ...anchor, mode: readingMode })
+  }, [persist, readingMode, content.isFetching, content.data, chapterId, pureReading])
 
   useEffect(() => {
     window.addEventListener('scroll', handleScroll, { passive: true })
@@ -321,12 +331,9 @@ export default function ReaderPage() {
       pendingPage.current = null
       setCursor(null)
       setChapterId(chapter.id)
-      setResumeCp(position)
-      setResumeExplicit(true)
-      setResumeRequestKey(`chapter-navigation:${++chapterNavigationRequest.current}`)
-      restoredRef.current = null
+      setReadingTarget(position === null ? null : { cp: position, source: 'chapter' })
       setNotice(null)
-      persist(position ?? chapter.start_cp, readingMode, true)
+      persist({ cp: position ?? chapter.start_cp, chapterId: chapter.id, mode: readingMode }, true)
     },
     [persist, readingMode, setCursor, chapterId, cancelRestore],
   )
@@ -377,13 +384,12 @@ export default function ReaderPage() {
 
   const exitPureReading = useCallback(() => {
     const container = documentRef.current
-    const elements = Array.from(container?.querySelectorAll<HTMLElement>('[data-node-id]') ?? [])
-    const cp = findCurrentStartCp(elements, Math.max(0, container?.getBoundingClientRect().top ?? 0))
-    const visibleChapter = cp === null ? null : chapters.data?.find(chapter => cp >= chapter.start_cp && cp < chapter.end_cp)
+    const anchor = container && visibleAnchor(container)
+    const visibleChapter = anchor && chapters.data?.find(chapter => chapter.id === anchor.chapterId)
     // Capture before removing the appended chapters; restoration can wait for the
     // regular reader to load that paragraph, including any preceding content pages.
     changeMode(false)
-    if (visibleChapter && cp !== null && visibleChapter.id !== chapterId) handleChapterSelect(visibleChapter, cp, true)
+    if (anchor && visibleChapter && visibleChapter.id !== chapterId) handleChapterSelect(visibleChapter, anchor.cp, true)
   }, [changeMode, chapterId, chapters.data, handleChapterSelect])
 
   useEffect(() => {
@@ -528,9 +534,13 @@ export default function ReaderPage() {
                   阅读模式
                   <select
                     value={readingMode}
-                    onChange={(event) =>
-                      { const mode = event.target.value as ReadingMode; setReadingModeOverride(mode); persist(book.data?.read_position_cp ?? activeChapter?.start_cp ?? 0, mode, true) }
-                    }
+                    onChange={event => {
+                      const mode = event.target.value as ReadingMode
+                      setReadingModeOverride(mode)
+                      if (!activeChapter) return
+                      const anchor = documentRef.current && visibleAnchor(documentRef.current)
+                      persist({ cp: anchor?.cp ?? activeChapter.start_cp, chapterId: anchor?.chapterId ?? activeChapter.id, mode }, true)
+                    }}
                     data-testid="reader-reading-mode"
                   >
                     <option value="initial">初读（试验）</option>

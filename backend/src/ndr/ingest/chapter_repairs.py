@@ -205,6 +205,8 @@ def apply_repairs(
                 .where(Bookmark.chapter_id == chapter.id)
                 .values(chapter_id=previous.id)
             )
+            if book.read_position_chapter_id == chapter.id:
+                book.read_position_chapter_id = previous.id
             previous.end_cp = chapter.end_cp
             previous.title = item.title.strip()
             rename_target(previous.id, previous.title)

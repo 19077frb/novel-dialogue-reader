@@ -4773,6 +4773,17 @@
             ],
             "title": "Read Position Version Id"
           },
+          "read_position_chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Position Chapter Id"
+          },
           "last_read_chapter_title": {
             "anyOf": [
               {
@@ -9920,6 +9931,17 @@
             "minimum": 0.0,
             "title": "Read Position Cp"
           },
+          "read_position_chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Position Chapter Id"
+          },
           "reading_mode": {
             "$ref": "#/components/schemas/ReadingMode",
             "default": "initial"
@@ -9959,6 +9981,17 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Read Position Cp"
+          },
+          "read_position_chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Position Chapter Id"
           },
           "reading_mode": {
             "$ref": "#/components/schemas/ReadingMode"

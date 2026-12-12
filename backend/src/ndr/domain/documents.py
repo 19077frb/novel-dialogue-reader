@@ -50,6 +50,7 @@ class BookOut(ApiModel):
     import_status: ImportStatus
     read_position_cp: int = Field(ge=0)
     read_position_version_id: str | None = None
+    read_position_chapter_id: str | None = None
     last_read_chapter_title: str | None = None
     reading_mode: ReadingMode = ReadingMode.INITIAL
     version: int = Field(ge=1)
@@ -137,6 +138,7 @@ class ReadingProgressIn(ApiModel):
 
     book_version_id: str
     read_position_cp: int = Field(ge=0)
+    read_position_chapter_id: str | None = None
     reading_mode: ReadingMode = ReadingMode.INITIAL
     expected_version: int | None = None
 
@@ -145,6 +147,7 @@ class ReadingProgressOut(ApiModel):
     book_id: str
     book_version_id: str
     read_position_cp: int = Field(ge=0)
+    read_position_chapter_id: str | None = None
     reading_mode: ReadingMode
     version: int = Field(ge=1)
 

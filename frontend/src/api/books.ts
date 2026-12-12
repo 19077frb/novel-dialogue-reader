@@ -213,6 +213,7 @@ export function importBook(input: ImportInput, signal?: AbortSignal): Promise<Im
 export interface ProgressInput {
   bookVersionId: string
   readPositionCp: number
+  readPositionChapterId?: string
   readingMode: ReadingMode
   expectedVersion?: number
 }
@@ -228,6 +229,7 @@ export function saveReadingProgress(
     body: {
       book_version_id: input.bookVersionId,
       read_position_cp: input.readPositionCp,
+      read_position_chapter_id: input.readPositionChapterId,
       reading_mode: input.readingMode,
       expected_version: input.expectedVersion ?? null,
     },

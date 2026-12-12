@@ -47,7 +47,7 @@ from ..ingest.query import (
     get_book_or_404,
     list_books,
     list_chapters,
-    reading_chapter_titles,
+    reading_chapter_title,
 )
 from ..ingest.resources import get_resource_or_404, read_resource_bytes
 from ..ingest.service import persist_parsed, record_failed_import
@@ -240,7 +240,7 @@ def get_book_route(
         data=book_out(
             book,
             active_version(session, book),
-            reading_chapter_titles(session, [book]).get(book.id),
+            reading_chapter_title(session, book),
         ),
         request_id=current_request_id(request),
     )
@@ -497,6 +497,13 @@ def save_reading_progress_route(
                 read_position_cp=payload.read_position_cp,
                 canonical_length_cp=version.canonical_length_cp,
             )
+        if payload.read_position_chapter_id is not None:
+            chapter = session.get(Chapter, payload.read_position_chapter_id)
+            cp = payload.read_position_cp
+            # 章尾可以有起止位置都等于 end_cp 的图片。
+            if (chapter is None or chapter.book_version_id != version.id
+                    or not chapter.start_cp <= cp <= chapter.end_cp):
+                raise ApiError.validation("阅读位置与所选章节不匹配，请刷新目录后重试")
         new_version = apply_versioned_update(
             session,
             book,
@@ -504,6 +511,7 @@ def save_reading_progress_route(
             changes={
                 "read_position_cp": payload.read_position_cp,
                 "read_position_version_id": version.id,
+                "read_position_chapter_id": payload.read_position_chapter_id,
                 "reading_mode": payload.reading_mode,
             },
         )
@@ -511,6 +519,7 @@ def save_reading_progress_route(
             book_id=book.id,
             book_version_id=version.id,
             read_position_cp=book.read_position_cp,
+            read_position_chapter_id=book.read_position_chapter_id,
             reading_mode=book.reading_mode,
             version=new_version,
         )

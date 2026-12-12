@@ -188,6 +188,19 @@ def build_epub(spec: EpubSpec) -> bytes:
     return buffer.getvalue()
 
 
+def illustrated_front_matter(title: str = "第一卷", text: str = "「已经到站了。」") -> EpubSpec:
+    documents = [
+        Document(key, f"{key}.xhtml", f'<p><img src="a.png" alt="{label}"/></p>')
+        for key, label in (("cover", "封面"), ("plate", "插页"))
+    ]
+    documents.append(Document("body", "body.xhtml", f"<p>{text}</p>"))
+    return EpubSpec(
+        title=title, documents=documents,
+        nav=[("cover.xhtml", "封面"), ("plate.xhtml", "插页"), ("body.xhtml", "第一章")],
+        resources={"a.png": b"\x89PNG\r\n\x1a\n" + title.encode()},
+    )
+
+
 def minimal_spec() -> EpubSpec:
     """最小两章样例：文件名顺序与 spine 顺序故意不同，TOC 与正文顺序分离。"""
 
