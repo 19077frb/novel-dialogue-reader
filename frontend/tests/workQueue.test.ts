@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { waitFor } from '@testing-library/react'
-import { enqueueWork, getAdmissions, cancelAdmission, pumpQueue, stopAdmission } from '../src/processing/workQueue'
+import { getAdmissions } from '../src/processing/admissionStore'
+import { enqueueWork, cancelAdmission, pumpQueue, stopAdmission } from '../src/processing/workQueue'
 import type { SingleWorkflow } from '../src/processing/singleWorkflow'
 import { runSingleWorkflow, stopSingleWorkflow } from '../src/processing/singleWorkflow'
 import { fetchBook } from '../src/api/books'

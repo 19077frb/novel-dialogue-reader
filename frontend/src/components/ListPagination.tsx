@@ -1,7 +1,6 @@
 import { Children, cloneElement, isValidElement, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
 import { Button } from './ui/button'
 import '../styles/components.css'
 
@@ -28,7 +27,6 @@ export function ListPagination({ pagination: p, label, hasMore = false, loading 
 } & RemotePage) {
   const [error, setError] = useState('')
   const [requesting, setRequesting] = useState(false)
-  const reducedMotion = useReducedMotion()
   const busy = loading || requesting
   const last = p.page === p.pageCount - 1
   const next = async () => {
@@ -48,10 +46,7 @@ export function ListPagination({ pagination: p, label, hasMore = false, loading 
     <Button type="button" size="sm" disabled={busy || p.page === 0} title={busy ? '正在读取列表，请稍候。' : p.page === 0 ? '已是第一页。' : undefined}
       onClick={() => { setError(''); p.setPage(p.page - 1) }}><ChevronLeft size={15} aria-hidden="true" />上一页</Button>
     <Button type="button" size="sm" disabled={busy || (last && !hasMore)} title={busy ? '正在读取列表，请稍候。' : last && !hasMore ? '已是最后一页。' : undefined}
-      onClick={() => void next()}>{busy ? <motion.span className="ndr-icon" aria-hidden="true"
-        animate={{ rotate: reducedMotion ? 0 : 360 }}
-        transition={{ duration: reducedMotion ? 0 : 1, repeat: reducedMotion ? 0 : Infinity, ease: 'linear' }}>
-        <LoaderCircle size={15} aria-hidden="true" /></motion.span> : <ChevronRight size={15} aria-hidden="true" />}{busy ? '正在读取…' : '下一页'}</Button>
+      onClick={() => void next()}>{busy ? <LoaderCircle className="ndr-spinner" size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}{busy ? '正在读取…' : '下一页'}</Button>
     {error && <p role="alert" className="status-error">下一页读取失败：{error}；请点击“下一页”重试。</p>}
   </nav>
 }

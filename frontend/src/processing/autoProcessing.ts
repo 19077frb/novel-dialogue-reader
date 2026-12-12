@@ -5,7 +5,11 @@ import { estimateRosterTokens } from './preferences'
 import { mapWithConcurrency } from './concurrency'
 import { getGeneralSettings } from '../settings/preferences'
 import { chapterFilterReason, normalizeChapterFilter } from './chapterFilter'
-import { automaticChapterFilter, appendAutomaticProcessing, automaticAllowance, refreshAutomaticAllowance, canAppendAutomaticProcessing, hasBatchWork, hasUnresolvedChapterResult, isBatchRunning, stopAutomaticBatches, runBatchProcessing } from '../components/BatchProcessor'
+import {
+  automaticChapterFilter, appendAutomaticProcessing, automaticAllowance, refreshAutomaticAllowance,
+  canAppendAutomaticProcessing, hasBatchWork, hasUnresolvedChapterResult, isBatchRunning,
+  stopAutomaticBatches, runBatchProcessing,
+} from './batchWorkflow'
 
 interface AutoSession { versionId?: string; spent: number; attempted: Set<string>; blocked: boolean; message: string; checked: string; revision: number }
 const sessions = new Map<string, AutoSession>()

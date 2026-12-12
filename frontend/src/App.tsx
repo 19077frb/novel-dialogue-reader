@@ -1,24 +1,43 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, type ComponentType } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 
 import { queryKeys } from './api/books'
 import { fetchHealth } from './api/client'
 import LibraryPage from './pages/LibraryPage'
-import ModelSettingsPage from './pages/ModelSettingsPage'
-import PreviewPage from './pages/PreviewPage'
-import ReviewPage from './pages/ReviewPage'
-import ReaderPage from './pages/ReaderPage'
-import CharactersPage from './pages/CharactersPage'
-import BookmarksPage from './pages/BookmarksPage'
-import PreprocessingPage from './pages/PreprocessingPage'
-import SettingsPage from './pages/SettingsPage'
-import TaskQueuePage from './pages/TaskQueuePage'
 import { useGeneralSettings } from './settings/preferences'
 import { stopAutomaticProcessing } from './processing/autoProcessing'
 import { AppShell } from './components/AppShell'
 import { SavedTaskRecovery } from './components/SavedTaskRecovery'
 import { usePageEntryScroll } from './hooks/usePageEntryScroll'
+
+function PageLoadError({ error }: { error: unknown }) {
+  return (
+    <section className="card ndr-page-header" role="alert">
+      <div>
+        <h2>页面加载失败</h2>
+        <p>请检查应用是否仍在运行。如果刚刚更新过应用，请重新加载页面。</p>
+        {error instanceof Error && <details><summary>查看错误详情</summary>{error.message}</details>}
+      </div>
+      <button type="button" onClick={() => window.location.reload()}>重新加载页面</button>
+    </section>
+  )
+}
+
+/** Catch the import itself. Navigation and task recovery stay mounted. */
+function loadPage(load: () => Promise<{ default: ComponentType }>) {
+  return lazy(() => load().catch(error => ({ default: () => <PageLoadError error={error} /> })))
+}
+
+const ModelSettingsPage = loadPage(() => import('./pages/ModelSettingsPage'))
+const PreviewPage = loadPage(() => import('./pages/PreviewPage'))
+const ReviewPage = loadPage(() => import('./pages/ReviewPage'))
+const ReaderPage = loadPage(() => import('./pages/ReaderPage'))
+const CharactersPage = loadPage(() => import('./pages/CharactersPage'))
+const BookmarksPage = loadPage(() => import('./pages/BookmarksPage'))
+const PreprocessingPage = loadPage(() => import('./pages/PreprocessingPage'))
+const SettingsPage = loadPage(() => import('./pages/SettingsPage'))
+const TaskQueuePage = loadPage(() => import('./pages/TaskQueuePage'))
 
 /** 后端连接状态：显示真实 /api/health 结果（不调用模型）。 */
 export function HealthBadge() {
@@ -63,6 +82,7 @@ export default function App() {
   }, [settings.fontSize, settings.lineHeight])
   return (
     <AppShell status={<HealthBadge />} recovery={<SavedTaskRecovery />}>
+      <Suspense fallback={<p role="status" className="hint">正在加载页面…</p>}>
         <Routes>
           <Route path="/" element={<Navigate to="/library" replace />} />
           <Route path="/library" element={<LibraryPage />} />
@@ -77,6 +97,7 @@ export default function App() {
           <Route path="/settings/general" element={<SettingsPage />} />
           <Route path="*" element={<p className="status-error">页面不存在。</p>} />
         </Routes>
+      </Suspense>
     </AppShell>
   )
 }

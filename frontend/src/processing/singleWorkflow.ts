@@ -7,7 +7,7 @@ import { mapWithConcurrency, inSharedTaskPool } from './concurrency'
 import { checkJobScope, dispatchBlock } from './retrySafety'
 import { waitForJobCompletion } from './jobCompletion'
 import { readJournal, writeJournal, withWorkflowLock, assertWorkflowOwnership } from './journal'
-import { getAdmissions } from './workQueue'
+import { getAdmissions } from './admissionStore'
 import { getServiceBlock, observeServiceJob, serviceBlockReason, submitServiceJob } from './serviceGate'
 
 export interface SingleWorkflow {

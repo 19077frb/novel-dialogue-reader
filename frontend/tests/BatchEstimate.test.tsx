@@ -11,7 +11,7 @@ import { updateGeneralSettings } from '../src/settings/preferences'
 vi.mock('../src/api/jobs', async original => ({
   ...await original<typeof import('../src/api/jobs')>(), estimateRange: vi.fn(),
 }))
-vi.mock('../src/processing/workQueue', () => ({ enqueueWork: vi.fn(), getAdmissions: () => [] }))
+vi.mock('../src/processing/workQueue', () => ({ enqueueWork: vi.fn() }))
 
 const chapters: ChapterOut[] = ['序章', '正篇', '后记'].map((title, ordinal) => ({
   id: `c${ordinal}`, ordinal, title, start_cp: ordinal * 100, end_cp: (ordinal + 1) * 100,

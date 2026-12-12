@@ -8,7 +8,7 @@ import { writeJournal } from '../src/processing/journal'
 import { saveBatchHistory } from '../src/processing/batchHistory'
 import { getServiceBlock, observeServiceJob } from '../src/processing/serviceGate'
 import { fetchProfiles } from '../src/api/profiles'
-import * as batch from '../src/components/BatchProcessor'
+import * as batch from '../src/components/BatchRetryControls'
 
 vi.mock('../src/api/jobs', () => ({ fetchTaskQueue: vi.fn(), fetchRecentJobs: vi.fn() }))
 vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))

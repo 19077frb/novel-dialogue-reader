@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { deleteBook, fetchBooks, importBook, queryKeys } from '../api/books'
@@ -10,11 +10,25 @@ import { Button } from '../components/ui/button'
 import { BookOpen, Library, LibraryBig, Upload } from 'lucide-react'
 import { ImportDropzone, ENCODING_OPTIONS } from '../components/ImportDropzone'
 import { VolumeMergeDialog } from '../components/VolumeMergeDialog'
-import { JobPanel } from '../components/JobPanel'
+import type { JobPanelProps } from '../components/JobPanel'
 import { ListPagination, useListPagination } from '../components/ListPagination'
-import { clearBatchProgress, isBatchRunning } from '../components/BatchProcessor'
+import { clearBatchProgress, isBatchRunning } from '../processing/batchWorkflow'
 import { OperationTimer, useOperationClock } from '../components/OperationTimer'
 import { ReadErrorNotice } from '../components/ReadErrorNotice'
+
+const ImportJobPanel = lazy(async () => {
+  try {
+    return { default: (await import('../components/JobPanel')).JobPanel }
+  } catch (error) {
+    return { default: ({ jobId }: JobPanelProps) => (
+      <div role="alert">
+        <p>书已导入，任务详情加载失败。可以直接阅读，无需再次导入。</p>
+        <Link className="ndr-button" reloadDocument to={`/tasks?jobId=${encodeURIComponent(jobId)}`}>在任务队列查看详情</Link>
+        {error instanceof Error && <details><summary>查看错误详情</summary>{error.message}</details>}
+      </div>
+    ) }
+  }
+})
 
 interface EncodingCandidate {
   encoding: string
@@ -239,7 +253,9 @@ export default function LibraryPage() {
                 ))}
               </ul>
             )}
-            <JobPanel jobId={result.job_id} />
+            <Suspense fallback={<p role="status" className="hint">正在加载导入任务详情…</p>}>
+              <ImportJobPanel jobId={result.job_id} />
+            </Suspense>
           </div>
         )}
 

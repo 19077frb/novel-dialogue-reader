@@ -1,7 +1,6 @@
 import { useId, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
 import { Button } from './ui/button'
 import '../styles/components.css'
 
@@ -17,7 +16,6 @@ export function CollapsibleBlock({ title, summary, children, defaultOpen = true,
   const [localOpen, setLocalOpen] = useState(defaultOpen)
   const expanded = open ?? localOpen
   const id = useId()
-  const reducedMotion = useReducedMotion()
   const toggle = () => {
     setLocalOpen(!expanded)
     onOpenChange?.(!expanded)
@@ -27,8 +25,7 @@ export function CollapsibleBlock({ title, summary, children, defaultOpen = true,
       <h3 id={`${id}-heading`}>{title}</h3>
       <Button type="button" size="icon" className="ndr-collapse-toggle" aria-expanded={expanded} aria-controls={`${id}-content`}
         aria-label={`${expanded ? '收起' : '展开'}${title}`} title={`${expanded ? '收起' : '展开'}${title}`} onClick={toggle}>
-        <motion.span className="ndr-icon" aria-hidden="true" animate={{ rotate: expanded ? 180 : 0 }}
-          transition={{ duration: reducedMotion ? 0 : 0.16 }}><ChevronDown size={18} aria-hidden="true" /></motion.span>
+        <ChevronDown className="ndr-icon" size={18} aria-hidden="true" />
       </Button>
     </div>
     {summary != null && <div className="ndr-collapsible-summary">{summary}</div>}

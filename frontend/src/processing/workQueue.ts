@@ -1,27 +1,21 @@
 /** Persistent admissions. Credentials and novel text must never enter these records. */
 import { useSyncExternalStore } from 'react'
-import type { SingleWorkflow } from './singleWorkflow'
-import type { BatchExecution, BatchProgressSnapshot } from '../components/BatchProcessor'
-import type { CharacterAutoMergeIn } from '../api/types'
+import { fetchBook, fetchJob } from '../api/books'
+import { startCharacterAutoMerge } from '../api/characters'
+import { fetchTaskQueue, pauseJob } from '../api/jobs'
+import { ADMISSIONS_KEY, getAdmissions, type QueueAdmission } from './admissionStore'
+import { runSingleWorkflow, stopSingleWorkflow, type SingleWorkflow } from './singleWorkflow'
+import { requestBatchStop, runBatchProcessing, restoreBatchProcessing } from './batchWorkflow'
+import type { BatchExecution, BatchProgressSnapshot } from './batchTypes'
+import { storedBatchExecution } from './batchJournal'
 import { readJournal, writeJournal, withWorkflowLock } from './journal'
 import { batchPhase, pruneBatchHistory } from './batchHistory'
-import { fetchBook } from '../api/books'
 import { waitForJobCompletion } from './jobCompletion'
 import { inSharedTaskPool } from './concurrency'
 import { getProcessingPreferences } from './preferences'
 import { getServiceBlock, observeServiceJob, submitServiceJob } from './serviceGate'
 import type { ServiceBlock } from './serviceGate'
 
-type Payload = { type: 'single'; work: SingleWorkflow }
-  | { type: 'batch'; work: BatchExecution }
-  | { type: 'merge'; input: CharacterAutoMergeIn }
-export interface QueueAdmission {
-  id: string; bookId: string; versionId: string; title: string; keys: string[]
-  phase: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
-  payload: Payload; error: string | null; jobId?: string; createdAt: number; stopRequested?: boolean
-  bookTitle?: string
-  waiting?: { reason: string; jobId?: string; title?: string }
-}
 export function admissionServiceBlock(item: QueueAdmission, visibleBlocks?: readonly ServiceBlock[]) {
   const profiles = item.payload.type === 'batch' ? [item.payload.work.preferences?.profileId]
     : item.payload.type === 'merge' ? [item.payload.input?.profile_id]
@@ -32,27 +26,15 @@ export function admissionServiceBlock(item: QueueAdmission, visibleBlocks?: read
   }
   return null
 }
-const KEY = 'admissions'
 const listeners = new Set<() => void>()
 const executing = new Set<string>()
 const blockedBooks = new Set<string>()
 let runtimeError: string | null = null
-let snapshot: QueueAdmission[] = []
-let raw: string | null = null
-export function getAdmissions(): QueueAdmission[] {
-  const next = localStorage.getItem(`ndr:tasks:v1:${KEY}`)
-  if (raw !== next) {
-    const items = readJournal<QueueAdmission[]>(KEY) ?? []
-    if (!Array.isArray(items)) throw new Error('保存的任务队列格式无效，请勿重复启动模型任务。')
-    raw = next; snapshot = items
-  }
-  return snapshot
-}
 function notify() { getAdmissions(); listeners.forEach(listener => listener()) }
 async function change(id: string, patch: Partial<QueueAdmission>, allowed?: QueueAdmission['phase'][]) {
-  return withWorkflowLock('admissions', async () => {
+  return withWorkflowLock(ADMISSIONS_KEY, async () => {
     if (allowed && !getAdmissions().some(item => item.id === id && allowed.includes(item.phase))) return false
-    writeJournal(KEY, getAdmissions().map(item => item.id === id ? { ...item, ...patch } : item))
+    writeJournal(ADMISSIONS_KEY, getAdmissions().map(item => item.id === id ? { ...item, ...patch } : item))
     notify()
     return true
   })
@@ -85,7 +67,7 @@ export function occupiedAdmissionKeys(item: QueueAdmission): string[] {
 
 export async function enqueueWork(input: Omit<QueueAdmission, 'id' | 'phase' | 'error' | 'createdAt'>) {
   // Serialize duplicate detection across tabs before saving any execution plan.
-  const id = await withWorkflowLock('admissions', async () => {
+  const id = await withWorkflowLock(ADMISSIONS_KEY, async () => {
     const items = getAdmissions()
     const duplicate = items.find(item => ['queued', 'running'].includes(item.phase)
       && item.bookId === input.bookId && item.versionId === input.versionId
@@ -99,16 +81,14 @@ export async function enqueueWork(input: Omit<QueueAdmission, 'id' | 'phase' | '
     if (occupied.some(key => input.keys.includes(key))) throw new Error('该窗口已有任务在任务队列中等待执行或正在执行，请前往任务队列查看。')
     const id = crypto.randomUUID()
     // JSON snapshot removes UI callbacks and freezes options at admission time.
-    const payload = input.payload.type === 'batch' ? { ...input.payload, work: { ...input.payload.work,
-      plans: input.payload.work.plans.map(plan => ({ ...plan, estimate: { ...plan.estimate,
-        windows: (plan.estimate.windows ?? []).map(window => ({ window_id: window.window_id,
-          ordinal: window.ordinal, target_count: window.target_count, estimated_tokens: window.estimated_tokens,
-          processing_status: window.processing_status })) } })) } } : input.payload
+    const payload = input.payload.type === 'batch'
+      ? { ...input.payload, work: storedBatchExecution(input.payload.work) }
+      : input.payload
     const bookTitle = input.bookTitle || items.find(item => item.bookId === input.bookId && item.bookTitle)?.bookTitle
     const item: QueueAdmission = JSON.parse(JSON.stringify({ ...input, bookTitle, payload, id, phase: 'queued', error: null, createdAt: Date.now() }))
     const active = items.filter(item => ['queued', 'running'].includes(item.phase))
     const history = items.filter(item => !['queued', 'running'].includes(item.phase)).slice(-200)
-    writeJournal(KEY, [...active, ...history, item].sort((a, b) => a.createdAt - b.createdAt))
+    writeJournal(ADMISSIONS_KEY, [...active, ...history, item].sort((a, b) => a.createdAt - b.createdAt))
     pruneBatchHistory(new Set([...active, ...history, item].map(row => row.id)))
     notify()
     return id
@@ -127,13 +107,10 @@ export async function stopAdmission(id: string) {
   if (item.phase === 'queued' && await change(id, { phase: 'cancelled' }, ['queued'])) return
   await change(id, { stopRequested: true })
   if (item.payload.type === 'single') {
-    const { stopSingleWorkflow } = await import('./singleWorkflow')
     if (readJournal<SingleWorkflow>(`single:${item.bookId}`)?.queueId === id) await stopSingleWorkflow(item.bookId)
   } else if (item.payload.type === 'batch') {
-    const { requestBatchStop } = await import('../components/BatchProcessor')
     if (readJournal<{ execution: BatchExecution }>(`batch:${item.bookId}`)?.execution.queueId === id) requestBatchStop(item.bookId)
   } else if (item.jobId) {
-    const { pauseJob } = await import('../api/jobs')
     await pauseJob(item.jobId)
   }
 }
@@ -149,13 +126,11 @@ async function execute(id: string) {
       if (book.active_version_id !== item.versionId) throw new Error('书籍版本已改变，未派发旧范围。')
       if (!await change(id, { phase: 'running', bookTitle: book.title }, ['queued', 'running'])) return
       if (item.payload.type === 'single') {
-        const { runSingleWorkflow } = await import('./singleWorkflow')
         const saved = readJournal<SingleWorkflow>(`single:${item.bookId}`)
         const work = saved?.queueId === id ? saved : { ...item.payload.work, queueId: id }
         const job = await runSingleWorkflow(work)
         await change(id, { jobId: job.id })
       } else if (item.payload.type === 'batch') {
-        const { runBatchProcessing, restoreBatchProcessing } = await import('../components/BatchProcessor')
         const saved = readJournal<{ execution: BatchExecution; snapshot: BatchProgressSnapshot }>(`batch:${item.bookId}`)
         if (saved?.execution.queueId === id) {
           if (saved.snapshot.running) await restoreBatchProcessing(item.bookId)
@@ -171,13 +146,10 @@ async function execute(id: string) {
         if (phase === 'failed') throw new Error(result.snapshot.message || '部分任务失败，请展开批量任务明细查看原因。')
         cancelled = phase === 'cancelled'
       } else {
-        const { startCharacterAutoMerge } = await import('../api/characters')
-        const { fetchJob } = await import('../api/books')
         const input = item.payload.input
         await withWorkflowLock(`processing:${item.bookId}`, async () => {
           // Direct roster/recheck submissions also live in the backend. Wait for
           // them instead of dropping a merge behind an unrelated active job.
-          const { fetchTaskQueue } = await import('../api/jobs')
           const stopped = () => getAdmissions().find(row => row.id === id)?.stopRequested
           const blocked = async () => {
             if (item.jobId) return false
@@ -202,7 +174,6 @@ async function execute(id: string) {
                 : await submitServiceJob(input.profile_id ?? '', () => startCharacterAutoMerge(item.bookId, input))
               await change(id, { jobId: initial.id, waiting: undefined })
               await observeServiceJob(input.profile_id ?? '', initial)
-              const { pauseJob } = await import('../api/jobs')
               const current = stopped() ? await pauseJob(initial.id) : initial
               const job = await waitForJobCompletion(current, () => undefined)
               await observeServiceJob(input.profile_id ?? '', job)

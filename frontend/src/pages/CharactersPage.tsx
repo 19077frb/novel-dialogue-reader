@@ -7,7 +7,7 @@ import { editBookCharacter, fetchCharacterDirectory, mergeBookCharacter, setChar
 import { useBook, useBookChapters } from '../hooks/useBookQueries'
 import { BookNavigation } from '../components/BookNavigation'
 import type { CharacterDirectoryOut } from '../api/types'
-import { useBatchProgress } from '../components/BatchProcessor'
+import { useBatchProgress } from '../processing/batchProgress'
 import { CharacterAutoMerge } from '../components/CharacterAutoMerge'
 import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { ListPagination, PaginatedItems, useListPagination } from '../components/ListPagination'

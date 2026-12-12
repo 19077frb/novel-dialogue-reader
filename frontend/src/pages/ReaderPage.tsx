@@ -25,14 +25,9 @@ import { getGeneralSettings, useGeneralSettings } from '../settings/preferences'
 import type { ChapterOut, ContentNodeOut, ReadingMode } from '../api/types'
 import { ChapterNavigation } from '../components/ChapterNavigation'
 import {
-  useBatchAnnotationRevisions,
-  useBatchCatalogRevision,
-  useBatchChapterProgress,
-  useBatchMessage,
-  cancelChapterProcessing,
-  hasChapterQueueWork,
-  synchronizeManualChapterStatus,
-} from '../components/BatchProcessor'
+  useBatchAnnotationRevisions, useBatchCatalogRevision, useBatchChapterProgress, useBatchMessage,
+} from '../processing/batchProgress'
+import { cancelChapterProcessing, hasChapterQueueWork, synchronizeManualChapterStatus } from '../processing/batchWorkflow'
 import { notifyManualChapterStatus } from '../processing/autoProcessing'
 import type { CandidateRange } from '../components/DocumentRenderer'
 import { DocumentRenderer } from '../components/DocumentRenderer'

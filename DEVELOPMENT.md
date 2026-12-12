@@ -23,8 +23,9 @@
 | --- | --- |
 | 样式 | [global.css](frontend/src/styles/global.css) 的 `--ndr-*` 统一颜色、圆角、阴影和暗色模式。[nova.css](frontend/src/styles/nova.css) 映射语义令牌，不加载 Tailwind Preflight，保留表单与正文排版。 |
 | 导航与操作 | 书架、队列与两类设置页共用 `--ndr-page-content-gap`。设置导航复用 `.ndr-page-navigation` 和 `.ndr-section-nav`。导航链接保留链接语义，可用 `ndr-button` 或 `Button asChild`。按钮层级、禁用原因、折叠与分页见 [界面规范](AGENTS.md#前端-ui-风格统一规范)。 |
+| 首屏与导航 | [App.tsx](frontend/src/App.tsx) 直接加载书架，其他页面进入时再加载。导航、健康检查和任务恢复常驻。部署时一起更新整个 `dist` 目录，避免新旧页面脚本混用。 |
 | 状态 | React Query 管理服务端缓存，Zustand 管理书架排序、阅读导航和栏宽。设置草稿、任务记录、执行锁和阅读位置各自保存。折叠面板不能中断轮询或丢失编辑。 |
-| 交互 | 图标从 `lucide-react` 按名导入，动画用 `motion/react` 并尊重减少动态效果偏好。`react-resizable-panels` 调整阅读侧栏，dnd-kit 处理书架内部排序，外部文件走原生上传。 |
+| 交互 | 图标从 `lucide-react` 按名导入，折叠和等待反馈用 CSS，排序位移用 dnd-kit。动效遵循 `prefers-reduced-motion`。`react-resizable-panels` 调整阅读侧栏，dnd-kit 处理书架内部排序，外部文件走原生上传。 |
 
 ## 2. 本地开发
 
@@ -86,7 +87,8 @@ uv run --project backend alembic -c backend/alembic.ini upgrade head
 | 人物与可见性 | `characters/` 管理人物资料、身份与合并，`speakers/` 管理说话人 | [身份与颜色](docs/CONTRACTS.md#人物身份与颜色)、[初读与重读](docs/CONTRACTS.md#初读重读阅读位置与书签)、稳定 ID 和人工保护 |
 | 对白归属 | `context/` 规划窗口和预算，`llm/` 定义协议和校验，`scenes/` 应用标注 | 人物输入、场景状态、`corrections/` 的更正、撤销和依赖失效 |
 | 任务执行 | `jobs/` 准入、派发、计量与重试，`recovery/` 恢复，`storage/` 持久化 | [模型请求版本](docs/CONTRACTS.md#模型请求版本与身份资料)、[重试与恢复](docs/CONTRACTS.md#重试协议与恢复)、缓存和幂等键 |
-| 页面与队列 | 前端 `pages/`、`components/`、`processing/` | 未派发范围保存在浏览器，核对刷新、跨标签页同步、停止与后端回执 |
+| 页面与队列 | [批量表单](frontend/src/components/BatchProcessor.tsx) 提交计划，[进度订阅](frontend/src/processing/batchProgress.ts) 驱动页面，[队列](frontend/src/processing/workQueue.ts) 按书调度 | 页面切换和分块加载失败时仍可恢复、停止和核对回执 |
+| 批量与自动处理 | [执行与恢复](frontend/src/processing/batchWorkflow.ts)、[浏览器记录](frontend/src/processing/batchJournal.ts)、[重试核对](frontend/src/processing/batchRequests.ts)、[用量与预留](frontend/src/processing/batchMeter.ts) | 入队和进度保存共用窗口字段清单。核对跨标签页互斥、取消后停止派发、重试只计新增用量 |
 
 **改人物输入时**，先看 [facts.py](backend/src/ndr/characters/facts.py) 和 [input_view.py](backend/src/ndr/characters/input_view.py)。
 

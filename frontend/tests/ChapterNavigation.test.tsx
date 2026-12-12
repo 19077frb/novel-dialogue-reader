@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import * as batch from '../src/components/BatchProcessor'
+import * as batch from '../src/processing/batchWorkflow'
 
 import { ChapterNavigation } from '../src/components/ChapterNavigation'
 import type { ChapterOut, TocNodeOut } from '../src/api/types'

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { fixture } from './books'
 
 test('Nova书架鼠标拖拽保存后刷新恢复，取消整理保留已保存顺序', async ({ page, request }) => {
   for (const title of ['书架整理甲', '书架整理乙']) {
@@ -89,4 +90,55 @@ test('Nova阅读导航调整宽度、收起和窄屏切换保留正文', async (
     else await expect(separator).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`nova-reader-${width}.png`), fullPage: true })
   }
+})
+
+test('书架按需加载其他页面，加载失败保留导航和手动恢复入口', async ({ page }) => {
+  const script = /\/(?:src\/pages\/TaskQueuePage\.tsx|assets\/TaskQueuePage-[^/]+\.js)(?:\?.*)?$/
+  let requests = 0
+  await page.route(script, route => {
+    requests += 1
+    return route.abort('failed')
+  })
+  await page.goto('/library')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await expect(page.getByTestId('import-file-input')).toBeAttached()
+  expect(requests).toBe(0)
+  await nav.getByRole('link', { name: '任务队列' }).click()
+  const reload = page.getByRole('button', { name: '重新加载页面' })
+  await expect(reload).toBeVisible()
+  expect(requests).toBe(1)
+  await expect(page.getByTestId('health-ok')).toBeVisible()
+  await nav.getByRole('link', { name: '书架' }).click()
+  await expect(page.getByTestId('import-file-input')).toBeAttached()
+  await page.unroute(script)
+  await nav.getByRole('link', { name: '任务队列' }).click()
+  await reload.click()
+  await expect(page.getByRole('heading', { name: '任务队列', exact: true })).toBeVisible()
+})
+
+test('导入后才加载明细，脚本失败保留阅读入口并能找回原任务', async ({ page }) => {
+  const script = /\/(?:src\/components\/JobPanel\.tsx|assets\/JobPanel-[^/]+\.js)(?:\?.*)?$/
+  let imports = 0
+  let requests = 0
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/books/import')) imports += 1
+  })
+  await page.route(script, route => {
+    requests += 1
+    return route.abort('failed')
+  })
+  await page.goto('/library')
+  await page.getByTestId('import-file-input').setInputFiles(fixture('sample-utf8.txt'))
+  expect(requests).toBe(0)
+  const imported = page.waitForResponse(response => response.url().endsWith('/api/books/import'))
+  await page.getByTestId('import-submit').click()
+  const { job_id } = (await (await imported).json()).data
+  const result = page.getByTestId('import-result')
+  await expect(result).toContainText('书已导入，任务详情加载失败')
+  await expect(result.getByRole('link', { name: '阅读这本书' })).toBeVisible()
+  await page.unroute(script)
+  await result.getByRole('link', { name: '在任务队列查看详情' }).click()
+  await expect(page).toHaveURL(new RegExp(`/tasks\\?jobId=${job_id}$`))
+  await expect(page.getByTestId('job-panel')).toBeVisible()
+  expect(imports).toBe(1)
 })

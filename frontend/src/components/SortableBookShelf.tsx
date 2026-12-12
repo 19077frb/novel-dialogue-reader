@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core'
 import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable'
 import { ArrowLeft, ArrowRight, GripVertical, ListOrdered, Save, X } from 'lucide-react'
-import { motion, useReducedMotion } from 'motion/react'
+import { CSS } from '@dnd-kit/utilities'
 import type { BookOut } from '../api/types'
 import { LIBRARY_ORDER_LIMIT, mergeLibraryOrder, orderLibraryBooks, useLibraryLayoutStore } from '../stores/libraryLayoutStore'
 import { BookCard } from './BookCard'
@@ -13,13 +13,11 @@ function SortableBook({ book, editing, index, count, move, onDelete, deleting }:
   book: BookOut; editing: boolean; index: number; count: number; move: (from: number, to: number) => void
   onDelete: (book: BookOut) => void; deleting: boolean
 }) {
-  const reducedMotion = useReducedMotion()
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useSortable({ id: book.id, disabled: !editing, transition: null })
-  return <motion.div ref={setNodeRef} className={`ndr-sortable-book${isDragging ? ' ndr-book-dragging' : ''}`}
-    initial={false} animate={{ x: transform?.x ?? 0, y: transform?.y ?? 0,
-      scaleX: Number.isFinite(transform?.scaleX) ? transform!.scaleX : 1,
-      scaleY: Number.isFinite(transform?.scaleY) ? transform!.scaleY : 1 }}
-    transition={{ duration: reducedMotion || isDragging ? 0 : .15 }}>
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
+    id: book.id, disabled: !editing, transition: { duration: 150, easing: 'ease' },
+  })
+  return <div ref={setNodeRef} className={`ndr-sortable-book${isDragging ? ' ndr-book-dragging' : ''}`}
+    style={{ transform: CSS.Transform.toString(transform), transition }}>
     {editing && <div className="ndr-book-sort-controls">
       <Button ref={setActivatorNodeRef} size="icon" className="ndr-book-drag-handle" {...attributes} {...listeners}
         aria-label={`拖动《${book.title}》调整顺序`} aria-roledescription="可排序书籍" title="按空格开始，方向键移动，空格放下，Escape 取消。"><GripVertical size={16} aria-hidden="true" /></Button>
@@ -28,7 +26,7 @@ function SortableBook({ book, editing, index, count, move, onDelete, deleting }:
       <Button size="icon" aria-label={`后移《${book.title}》`} disabled={index === count - 1} title={index === count - 1 ? '已是当前列表最后一本。' : '向后移动一本。'} onClick={() => move(index, index + 1)}><ArrowRight size={15} aria-hidden="true" /></Button>
     </div>}
     <BookCard book={book} onDelete={onDelete} deleting={deleting} />
-  </motion.div>
+  </div>
 }
 
 export function SortableBookShelf({ books, onDelete, deletingId, paged = false }: {
