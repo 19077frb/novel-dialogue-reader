@@ -22,18 +22,21 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosing
   const profiles = useQuery({ queryKey: profileKeys.profiles(), queryFn: ({ signal }) => fetchProfiles(signal), enabled: settings.autoProcessing })
   useEffect(() => {
     if (choosingVolume || !settings.autoProcessing || !bookVersionId || !chapterId) return
+    const controller = new AbortController()
     const tick = () => {
       if (profiles.data?.some(profile => profile.id === preferences.profileId)) {
         void scheduleAutomaticProcessing(bookId, bookVersionId, chapterId, settings.lookAheadChapters, preferences,
-          () => { void client.invalidateQueries({ queryKey: queryKeys.chapters(bookId) }) })
+          () => { void client.invalidateQueries({ queryKey: queryKeys.chapters(bookId) }) }, controller.signal)
       }
       setMessage(autoMessage(bookId)); setBusy(autoBusy(bookId))
     }
     const initial = window.setTimeout(tick, 700)
     const timer = window.setInterval(tick, 2000)
-    return () => { window.clearTimeout(initial); window.clearInterval(timer) }
+    return () => { controller.abort(); window.clearTimeout(initial); window.clearInterval(timer) }
   }, [bookId, bookVersionId, chapterId, choosingVolume, settings.autoProcessing, settings.lookAheadChapters, preferences, profiles.data, client])
   if (!settings.autoProcessing) return null
+  const resetLocked = busy || progress.running || choosingVolume
+  const resetReason = choosingVolume ? '请先选择阅读起点。' : resetLocked ? '请等待本书正在处理的任务结束，或先停止处理。' : undefined
   return <section className="card" data-testid="automatic-processing">
     <h3>自动提前处理</h3>
     <p className="hint">处理当前章及后 {settings.lookAheadChapters} 章；切换章节时自动补充队列，空闲位置会接续处理。已完成章节直接复用结果。<Link className="ndr-button" to="/settings/general#automatic-settings">调整设置</Link></p>
@@ -44,7 +47,13 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosing
     <OperationTimer startedAt={progress.startedAt} finishedAt={progress.finishedAt}
       completed={progress.tasks.filter(task => task.state === 'completed').length} total={progress.tasks.length} />
     <button className="ndr-danger" onClick={() => { stopAutomaticProcessing(); updateGeneralSettings({ autoProcessing: false }) }}>停止自动处理</button>
-    <button title={busy ? '请等待当前自动处理结束，或先停止处理，再刷新额度并重试。' : undefined} disabled={busy} onClick={() => { resetAutomaticProcessing(bookId); setMessage('已刷新额度和重试记录，等待自动处理。') }}>刷新额度并重试</button>
-    {busy && <p className="hint">刷新额度前请等待当前自动处理结束，或先停止处理。</p>}
+    <button title={resetReason} disabled={resetLocked} onClick={() => {
+      try {
+        setMessage(resetAutomaticProcessing(bookId) ? '已刷新额度和重试记录，等待自动处理。' : '正在核实旧任务，请等待收尾后再刷新额度。')
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : '刷新额度失败，请先检查任务队列。')
+      }
+    }}>刷新额度并重试</button>
+    {resetReason && <p className="hint">{resetReason}</p>}
   </section>
 }

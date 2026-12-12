@@ -1,10 +1,10 @@
 /** Persistent admissions. Credentials and novel text must never enter these records. */
 import { useSyncExternalStore } from 'react'
 import type { SingleWorkflow } from './singleWorkflow'
-import type { BatchExecution } from '../components/BatchProcessor'
+import type { BatchExecution, BatchProgressSnapshot } from '../components/BatchProcessor'
 import type { CharacterAutoMergeIn } from '../api/types'
 import { readJournal, writeJournal, withWorkflowLock } from './journal'
-import { pruneBatchHistory } from './batchHistory'
+import { batchPhase, pruneBatchHistory } from './batchHistory'
 import { fetchBook } from '../api/books'
 import { waitForJobCompletion } from './jobCompletion'
 import { inSharedTaskPool } from './concurrency'
@@ -156,7 +156,7 @@ async function execute(id: string) {
         await change(id, { jobId: job.id })
       } else if (item.payload.type === 'batch') {
         const { runBatchProcessing, restoreBatchProcessing } = await import('../components/BatchProcessor')
-        const saved = readJournal<{ execution: BatchExecution; snapshot: { running: boolean; tasks: { state: string }[] } }>(`batch:${item.bookId}`)
+        const saved = readJournal<{ execution: BatchExecution; snapshot: BatchProgressSnapshot }>(`batch:${item.bookId}`)
         if (saved?.execution.queueId === id) {
           if (saved.snapshot.running) await restoreBatchProcessing(item.bookId)
         } else await runBatchProcessing({ ...item.payload.work, queueId: id })
@@ -166,8 +166,10 @@ async function execute(id: string) {
           await new Promise(resolve => setTimeout(resolve, 800))
         }
         const result = readJournal<typeof saved>(`batch:${item.bookId}`)
-        if (result?.snapshot.tasks.some(task => task.state === 'failed')) throw new Error('部分任务失败，请展开批量任务明细查看原因。')
-        cancelled = Boolean(result?.snapshot.tasks.some(task => task.state === 'cancelled'))
+        if (result?.execution.queueId !== id) throw new Error('本书已切换处理范围，请先核实原任务。')
+        const phase = batchPhase(result.snapshot)
+        if (phase === 'failed') throw new Error(result.snapshot.message || '部分任务失败，请展开批量任务明细查看原因。')
+        cancelled = phase === 'cancelled'
       } else {
         const { startCharacterAutoMerge } = await import('../api/characters')
         const { fetchJob } = await import('../api/books')

@@ -3087,11 +3087,13 @@ export interface components {
             remaining_windows: number;
             /**
              * Unknown Runs
+             * @description 结果未知的尝试次数
              * @default 0
              */
             unknown_runs: number;
             /**
              * Unknown Usage Runs
+             * @description 缺少用量记录的尝试次数
              * @default 0
              */
             unknown_usage_runs: number;
@@ -3664,7 +3666,7 @@ export interface components {
         RecoveryActionOut: {
             /**
              * Action
-             * @description pause/resume/run/reconcile_retry/reconcile_keep/open_settings/wait
+             * @description pause/resume/run/reconcile_retry/reconcile_keep/open_settings/wait/new_job
              */
             action: string;
             /** Label */

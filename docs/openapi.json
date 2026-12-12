@@ -8990,12 +8990,14 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Unknown Runs",
+            "description": "结果未知的尝试次数",
             "default": 0
           },
           "unknown_usage_runs": {
             "type": "integer",
             "minimum": 0.0,
             "title": "Unknown Usage Runs",
+            "description": "缺少用量记录的尝试次数",
             "default": 0
           },
           "retry_in_seconds": {
@@ -10406,7 +10408,7 @@
           "action": {
             "type": "string",
             "title": "Action",
-            "description": "pause/resume/run/reconcile_retry/reconcile_keep/open_settings/wait"
+            "description": "pause/resume/run/reconcile_retry/reconcile_keep/open_settings/wait/new_job"
           },
           "label": {
             "type": "string",

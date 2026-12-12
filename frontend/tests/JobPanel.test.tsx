@@ -246,11 +246,11 @@ describe('JobPanel', () => {
           endpoint: '/settings/models',
         },
         {
-          action: 'run',
-          label: '立即执行',
-          detail: '手动触发本地调度器。',
+          action: 'new_job',
+          label: '核实后重试未完成窗口',
+          detail: '在任务队列重试失败项，或在预览与处理页选择未完成窗口。',
           paid: true,
-          endpoint: 'POST /api/jobs/{id}/run',
+          endpoint: 'POST /api/jobs',
         },
       ],
     } as unknown as JobRecoveryOut)
@@ -258,6 +258,7 @@ describe('JobPanel', () => {
     renderWithProviders(<JobPanel jobId="j1" />)
     const link = await screen.findByTestId('job-action-open_settings')
     expect(link).toHaveAttribute('href', '/settings/models')
-    expect(screen.getByTestId('job-action-run')).toHaveTextContent('可能计费')
+    expect(screen.getByTestId('job-action-new_job')).toHaveTextContent('核实后重试未完成窗口（可能计费）')
+    expect(screen.queryByTestId('job-action-run')).not.toBeInTheDocument()
   })
 })

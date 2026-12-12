@@ -169,7 +169,7 @@ export default function SettingsPage() {
         <h4>并发与额度</h4>
         <div className="ndr-range-grid ndr-settings-fields">
           <label className="ndr-field">最大并发任务数<input title="同时处理的最大任务数，单章、批量与自动处理共用。" type="number" min={1} max={16} value={preferences.concurrency} onChange={event => updatePreferences({ concurrency: Number(event.target.value) })} /></label>
-          <label className="ndr-field">自动处理 Token 上限（留空＝不限）<input title="自动处理按本页会话中每本书累计额度；阅读侧栏可停止、刷新额度并重试。单章与批量也使用此额度偏好。" type="number" min={1} value={preferences.tokenLimit ?? ''} onChange={event => updatePreferences({ tokenLimit: event.target.value ? Number(event.target.value) : null })} /></label>
+          <label className="ndr-field">自动处理 Token 上限（留空＝不限）<input title="同一浏览器的自动处理按书累计，刷新页面或重开应用会保留用量。阅读侧栏可停止或刷新额度。单章与批量也使用此上限。" type="number" min={1} value={preferences.tokenLimit ?? ''} onChange={event => updatePreferences({ tokenLimit: event.target.value ? Number(event.target.value) : null })} /></label>
           <label className="ndr-field">每个窗口最多复核次数（0 关闭）<input title="每轮检查窗口内全部对白；0表示关闭复核。额外复核会增加模型用量。" type="number" min={0} value={preferences.maxRecheckRounds} onChange={event => updatePreferences({ maxRecheckRounds: Number(event.target.value) })} /></label>
           <label className="ndr-field">校验失败后的重试次数（与对白共用）<input title="人物分析与对白共用，最多5次。格式重试与人物证据修复分别计数，额外调用会增加用量。" type="number" min={0} max={5} value={preferences.maxFormatRetries} onChange={event => updatePreferences({ maxFormatRetries: Number(event.target.value) })} /></label>
         </div>

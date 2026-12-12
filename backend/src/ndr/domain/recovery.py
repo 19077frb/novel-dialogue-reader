@@ -14,7 +14,7 @@ from .enums import JobState
 
 class RecoveryActionOut(ApiModel):
     action: str = Field(
-        description="pause/resume/run/reconcile_retry/reconcile_keep/open_settings/wait"
+        description="pause/resume/run/reconcile_retry/reconcile_keep/open_settings/wait/new_job"
     )
     label: str
     detail: str
@@ -30,8 +30,8 @@ class JobRecoveryOut(ApiModel):
     windows_total: int = Field(ge=0, default=0)
     windows_done: int = Field(ge=0, default=0)
     remaining_windows: int = Field(ge=0, default=0)
-    unknown_runs: int = Field(ge=0, default=0)
-    unknown_usage_runs: int = Field(ge=0, default=0)
+    unknown_runs: int = Field(ge=0, default=0, description="结果未知的尝试次数")
+    unknown_usage_runs: int = Field(ge=0, default=0, description="缺少用量记录的尝试次数")
     retry_in_seconds: int | None = Field(
         default=None, ge=0, description="限流退避的建议等待时间（0 表示可立即继续）"
     )

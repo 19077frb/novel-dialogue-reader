@@ -196,7 +196,7 @@ export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
                 </Link>
               ) : item.action === 'wait' || item.action === 'new_job' ? (
                 <span key={item.action} className="hint" data-testid={`job-action-${item.action}`}>
-                  {item.label}
+                  {item.label}{item.paid ? '（可能计费）' : ''}
                 </span>
               ) : (
                 <Button

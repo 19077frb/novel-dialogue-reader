@@ -88,6 +88,7 @@ from ..storage.models import (
 from ..storage.retention_policy import apply_completed_job_retention
 from ..storage.transactions import local_write_session
 from ..storage.write_queue import writer_job_scope
+from .dialogue_lifecycle import DispatchPaused, verify_review_step
 from .expression_pipeline import (
     ReviewedExpression,
     cached_proposal,
@@ -519,6 +520,7 @@ def _complete_window(
     if row is not None:
         row.state = JobState.COMPLETED
     checkpoint = _checkpoint_with_warnings(job, warnings)
+    checkpoint.get("dialogue_receipts", {}).pop(window_id, None)
     checkpoint.update(
         scheduler_version=SCHEDULER_VERSION,
         scene_state=state.checkpoint_snapshot(),
@@ -844,6 +846,7 @@ def _run_recheck(
             ):
                 return stats
             checkpoint = _json_of(job.checkpoint_json)
+            checkpoint.pop("review_pass", None)
             checkpoint.setdefault("review_rounds", {})[window_id] = (
                 index + 1 if current.get("round_completed") else index
             )
@@ -973,6 +976,11 @@ def _run_recheck_pass(
         else:
             recheck_windows = plan_windows(inputs, target_quote_ids=list(decision.targets)).windows
 
+        verify_review_step(
+            _json_of(session.get(Job, job_id).checkpoint_json),
+            parent=window.window_id, round_index=round_index,
+            window_ids=(part.window_id for part in recheck_windows),
+        )
     if not recheck_windows:
         return stats
     if decision.restore_evidence:
@@ -981,6 +989,14 @@ def _run_recheck_pass(
     for recheck_window in recheck_windows:
         with session_factory() as session:
             job = session.get(Job, job_id)
+            checkpoint = _json_of(job.checkpoint_json)
+            review_pass = checkpoint.get("review_pass", {})
+            if (review_pass.get("parent") == window.window_id
+                    and review_pass.get("round") == round_index
+                    and recheck_window.window_id in review_pass.get("done", ())):
+                stats["windows"] += 1
+                continue
+            restoring = recheck_window.window_id in checkpoint.get("dialogue_receipts", {})
             assert job is not None
             state = _review_state(session, job, recheck_window) if full_window else _load_state(job)
             safe, reason = _prepare_identity_view(session, job, version, state, recheck_window)
@@ -1008,7 +1024,7 @@ def _run_recheck_pass(
             )
             cached_result = (
                 None
-                if _range_of(job).get("force_reprocess")
+                if restoring or _range_of(job).get("force_reprocess")
                 else ResultCacheStore(session).get(cache_key)
             )
 
@@ -1026,7 +1042,8 @@ def _run_recheck_pass(
                     return stats
                 max_input = _budget_of(job).get("max_input_tokens")
                 spent = spent_tokens(session, job_id)
-                if expression_task is not None and cached_result is None and spent["unknown_runs"]:
+                needs_call = cached_result is None and not restoring
+                if expression_task is not None and needs_call and spent["unknown_runs"]:
                     stats["aborted"] = 1
                     stats["stop_reason"] = "已有调用用量未知，已保留结果并停止额外复核"
                     return stats
@@ -1042,7 +1059,7 @@ def _run_recheck_pass(
                     estimate_tokens(message["content"]) for message in review_request["messages"]
                 ) + max(output_reserve, max_tokens_override or 0)
                 if (
-                    cached_result is None
+                    needs_call
                     and max_input is not None
                     and (
                         spent["input_tokens"] + (spent["unknown_runs"] + 1) * reserve
@@ -1055,7 +1072,7 @@ def _run_recheck_pass(
                     return stats
                 max_output = _budget_of(job).get("max_output_tokens")
                 if (
-                    cached_result is None
+                    needs_call
                     and max_output is not None
                     and spent["output_tokens"] + output_reserve > int(max_output)
                 ):
@@ -1073,8 +1090,9 @@ def _run_recheck_pass(
                     settings=settings,
                     correction=correction,
                     max_tokens_override=max_tokens_override,
+                    review_step=(window.window_id, round_index),
                 )
-                stats["calls"] += 1
+                stats["calls"] += getattr(error if error else raw, "dispatch_attempts", 1)
                 if error is not None:
                     unknown = error.kind in {
                         ProviderErrorKind.TIMEOUT, ProviderErrorKind.UNKNOWN_OUTCOME,
@@ -1163,9 +1181,19 @@ def _run_recheck_pass(
                     known_usage = bool(usage) and not usage.get("unknown")
                     run.usage_json = json.dumps(usage, ensure_ascii=False) if known_usage else None
                     run.state = InferenceRunState.SUCCEEDED if ok else InferenceRunState.FAILED
-                    if not ok:
-                        run.error_code = "INVALID_MODEL_OUTPUT"
+                    run.error_code = None if ok else "INVALID_MODEL_OUTPUT"
                 if ok:
+                    # Commit each reviewed part together with its annotations, even on
+                    # forced runs where a result-cache hit cannot prevent a repeat.
+                    checkpoint = _json_of(job.checkpoint_json)
+                    checkpoint.get("dialogue_receipts", {}).pop(recheck_window.window_id, None)
+                    step = _review_pass(checkpoint, window.window_id, round_index)
+                    step.pop("pending", None)
+                    step["done"].append(recheck_window.window_id)
+                    if full_window and recheck_window is recheck_windows[-1]:
+                        checkpoint.setdefault("review_rounds", {})[window.window_id] = round_index
+                        checkpoint.pop("review_pass")
+                    job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
                     stats["windows"] += 1
                     stats["targets"] += len(recheck_window.target_quote_ids)
                 session.commit()
@@ -1264,6 +1292,14 @@ def _usage_json_from_error(error: ProviderError) -> str | None:
     return json.dumps(usage, ensure_ascii=False)
 
 
+def _review_pass(checkpoint: dict, parent: str, round_index: int) -> dict:
+    step = checkpoint.get("review_pass", {})
+    if step.get("parent") != parent or step.get("round") != round_index:
+        step = {"parent": parent, "round": round_index, "done": []}
+        checkpoint["review_pass"] = step
+    return step
+
+
 def _dispatch_with_bounded_retry(
     session_factory: sessionmaker[Session],
     adapter: ProviderAdapter,
@@ -1276,6 +1312,7 @@ def _dispatch_with_bounded_retry(
     correction: str | None = None,
     max_tokens_override: int | None = None,
     request_payload_override: dict[str, Any] | None = None,
+    review_step: tuple[str, int] | None = None,
 ) -> tuple[Any, ProviderError | None, str, int]:
     """调用适配器；限流/连接未建立按**有上限**的退避重试。
 
@@ -1329,6 +1366,11 @@ def _dispatch_with_bounded_retry(
         return saved_raw, saved_error, saved_id, saved_elapsed
     for index in range(allowed):
         def prepare_call(session):
+            # This transaction owns the write lock. A stop during backoff must
+            # win before another attempt is recorded and sent.
+            job = session.get(Job, job_id)
+            if job is not None and job.state is JobState.PAUSING:
+                raise DispatchPaused
             run = InferenceRun(
                 job_id=job_id,
                 window_id=window.window_id,
@@ -1343,8 +1385,12 @@ def _dispatch_with_bounded_retry(
             row = _window_row(session, job_id, window.window_id)
             if row is not None and row.state in {JobState.QUEUED, JobState.FAILED, JobState.PAUSED}:
                 row.state = JobState.RUNNING
-            job = session.get(Job, job_id)
             if job is not None and job.state is JobState.RUNNING:
+                if review_step:
+                    checkpoint = _json_of(job.checkpoint_json)
+                    step = _review_pass(checkpoint, *review_step)
+                    step.setdefault("pending", []).append(run.id)
+                    job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
                 progress = _json_of(job.progress_json)
                 # Retain review details, and never undo an already saved window.
                 if (progress.get("stage") != "rechecking"
@@ -1500,8 +1546,9 @@ def run_job(
         )
         return result
     except Exception as exc:
-        log_failure("job_worker_exit", job_id, exc, kind=kind, stage="worker",
-                    reason_code="unexpected_worker_error")
+        if not isinstance(exc, DispatchPaused):
+            log_failure("job_worker_exit", job_id, exc, kind=kind, stage="worker",
+                        reason_code="unexpected_worker_error")
         if not dialogue:
             raise
         # Never log SQL statements, parameters or model/novel contents.
@@ -1532,7 +1579,8 @@ def run_job(
             job_id=job_id, state=state, windows_total=len(rows),
             windows_done=sum(row.state is JobState.COMPLETED for row in rows),
             unknown_runs=sum(row.state is JobState.NEEDS_RECONCILIATION for row in rows),
-            errors=[detail], usage=usage,
+            errors=[] if isinstance(exc, DispatchPaused) and state is JobState.PAUSED else [detail],
+            usage=usage,
         )
         return result
     finally:
@@ -2224,6 +2272,10 @@ def _run_job(
                         if row is not None:
                             row.state = JobState.FAILED
                         job.state = JobState.PARTIAL if done else JobState.FAILED
+                        if pending_receipt:
+                            checkpoint = _json_of(job.checkpoint_json)
+                            checkpoint.get("dialogue_receipts", {}).pop(window.window_id, None)
+                            job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
                         # 真实提供方返回坏结构时带上脱敏片段，避免只剩一个错误码无从定位
                         snippet = ""
                         if isinstance(getattr(error, "details", None), dict):
@@ -2373,6 +2425,8 @@ def _run_job(
                     if chapter is not None and chapter.book_version_id == job.book_version_id:
                         complete_chapter_automatically(session, chapter)
                 checkpoint = _json_of(job.checkpoint_json)
+                if checkpoint.pop("review_pass", None):
+                    job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
                 job.progress_json = json.dumps(
                     {
                         "stage": "completed",

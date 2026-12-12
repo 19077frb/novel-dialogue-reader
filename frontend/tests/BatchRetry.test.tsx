@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.mocked(books.fetchChapters).mockResolvedValue([chapter])
   vi.mocked(books.fetchProcessingStatus).mockResolvedValue({ active_jobs: 0 })
   vi.mocked(characters.fetchCharacterRoster).mockResolvedValue(roster as never)
-  vi.mocked(characters.analyzeCharacterRoster).mockResolvedValue(job('COMPLETED'))
+  vi.mocked(characters.analyzeCharacterRoster).mockImplementation(async () => job('COMPLETED'))
   vi.mocked(characters.confirmCharacterRoster).mockResolvedValue(roster as never)
   vi.mocked(jobs.createJob).mockImplementation(async input => job(input.selectedWindowIds?.[0] === 'w1' ? 'FAILED' : 'COMPLETED'))
   vi.mocked(jobs.estimateRange).mockResolvedValue({ ...estimate, windows: estimate.windows!.map(window => ({ ...window, processing_status: window.window_id === 'w2' ? 'completed' : 'failed' })) })
@@ -113,12 +113,13 @@ it('rechecks a reconciled partial result before chapter retry and repairs only u
   const uncertain = job('NEEDS_RECONCILIATION')
   vi.mocked(jobs.createJob).mockImplementation(async input => input.selectedWindowIds?.[0] === 'w1' ? uncertain : job('COMPLETED'))
   await start()
+  expect(jobs.createJob).toHaveBeenCalledTimes(1)
   receipts.set(uncertain.id, { ...uncertain, state: 'PARTIAL' })
-  vi.mocked(jobs.createJob).mockResolvedValue(job('COMPLETED'))
+  vi.mocked(jobs.estimateRange).mockResolvedValue(estimate)
+  vi.mocked(jobs.createJob).mockImplementation(async () => job('COMPLETED'))
   await expect(retryChapterProcessing('b1', 'c1')).resolves.toBeUndefined()
   expect(books.fetchJob).toHaveBeenCalledWith(uncertain.id)
-  expect(jobs.createJob).toHaveBeenCalledTimes(3)
-  expect(jobs.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ selectedWindowIds: ['w1'] }))
+  expect(vi.mocked(jobs.createJob).mock.calls.map(([input]) => input.selectedWindowIds)).toEqual([['w1'], ['w1'], ['w2']])
   expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
 })
 
@@ -180,9 +181,11 @@ it('does not resend a receipt that became completed after the browser recorded f
   const uncertain = job('NEEDS_RECONCILIATION')
   vi.mocked(jobs.createJob).mockImplementation(async input => input.selectedWindowIds?.[0] === 'w1' ? uncertain : job('COMPLETED'))
   await start()
-  receipts.set(uncertain.id, { ...uncertain, state: 'COMPLETED' })
+  expect(jobs.createJob).toHaveBeenCalledTimes(1)
+  receipts.set(uncertain.id, { ...uncertain, state: 'COMPLETED', usage: { total_tokens: 17 } })
   await expect(retryBatchTask('b1', 'dialogue:c1:w1')).resolves.toBeUndefined()
-  expect(jobs.createJob).toHaveBeenCalledTimes(2)
+  expect(jobs.createJob).toHaveBeenCalledTimes(1)
+  expect(readJournal<{ totalSpent: number }>('batch:b1')?.totalSpent).toBe(27)
 })
 
 it.each(['RUNNING', 'NEEDS_RECONCILIATION'] as const)('does not resend an original %s receipt even if the browser marked it retryable', async state => {
@@ -242,7 +245,7 @@ it('allows a retry while a different book is running and uses free shared slots'
 })
 
 it.each([1, 2])('admits different windows from the retry buttons into one pool with concurrency %s', async concurrency => {
-  vi.mocked(jobs.createJob).mockResolvedValue(job('FAILED'))
+  vi.mocked(jobs.createJob).mockImplementation(async () => job('FAILED'))
   await runBatchProcessing({ bookId: 'b1', bookVersionId: 'v1', requested: [chapter], plans: [{ chapter, estimate }],
     preferences: { ...getProcessingPreferences(), profileId: 'p1', concurrency, tokenLimit: 1000 }, onUsage: usage })
   vi.mocked(jobs.estimateRange).mockResolvedValue(estimate)
@@ -323,6 +326,28 @@ it('stopping during admission cancels queued retry preparations without issuing 
   expect((await second).message).toContain('停止')
   expect(jobs.createJob).toHaveBeenCalledTimes(2)
   expect(hasBatchWork()).toBe(false)
+  await retryBatchTask('b1', 'dialogue:c1:w1')
+  expect(jobs.createJob).toHaveBeenCalledTimes(3)
+})
+
+it('drains a concurrent window and preserves its usage when its sibling needs reconciliation', async () => {
+  const release = new Map<string, (value: JobDetailOut) => void>()
+  vi.mocked(jobs.createJob).mockImplementation(input => new Promise(resolve => {
+    release.set(input.selectedWindowIds![0], resolve)
+  }))
+  const work = runBatchProcessing({ bookId: 'b1', bookVersionId: 'v1', requested: [chapter], plans: [{ chapter, estimate }],
+    preferences: { ...getProcessingPreferences(), profileId: 'p1', concurrency: 2, tokenLimit: 1000 } })
+  await vi.waitUntil(() => release.size === 2)
+  release.get('w1')!(job('NEEDS_RECONCILIATION'))
+  await vi.waitUntil(() => readJournal<{ totalSpent: number }>('batch:b1')?.totalSpent === 20)
+  const draining = hasBatchWork()
+  release.get('w2')!(job('COMPLETED'))
+  await work
+  expect(draining).toBe(true)
+  expect(hasBatchWork()).toBe(false)
+  expect(readJournal('batch:b1')).toMatchObject({ totalSpent: 30, snapshot: { running: false,
+    tasks: [{ state: 'completed' }, { state: 'failed', retryable: false }, { state: 'completed' }] } })
+  expect(books.completeChapterProcessing).not.toHaveBeenCalled()
 })
 
 it('keeps a running retry that completed after cancellation and cancels the unsent retry', async () => {
@@ -765,4 +790,69 @@ it('pauses a submission that returns after cancellation and refuses to replay an
   expect(jobs.pauseJob).toHaveBeenCalledWith(uncertain.id)
   expect(jobs.createJob).toHaveBeenCalledTimes(1)
   await expect(retryChapterProcessing('b1', 'c1')).rejects.toThrow('不明确')
+})
+
+it.each(['FAILED', 'PARTIAL', 'PAUSED'] as const)('directs a %s dialogue receipt back to its original task before retry', async state => {
+  const receipt = { ...job('FAILED'), state, checkpoint: { dialogue_receipts: { w1: ['saved'] } } }
+  receipts.set(receipt.id, receipt)
+  vi.mocked(jobs.createJob).mockResolvedValueOnce(receipt)
+  await start()
+  vi.mocked(jobs.createJob).mockClear()
+  await expect(retryChapterProcessing('b1', 'c1')).rejects.toThrow('恢复已返回结果并继续')
+  expect(jobs.createJob).not.toHaveBeenCalled()
+})
+
+it('rejects a whole-chapter retry after the original failed window disappears', async () => {
+  await start()
+  vi.mocked(jobs.estimateRange).mockResolvedValue({ ...estimate, windows: estimate.windows!.slice(1) })
+  await expect(retryChapterProcessing('b1', 'c1')).rejects.toThrow('窗口计划已变化')
+  expect(books.completeChapterProcessing).not.toHaveBeenCalled()
+})
+
+it('reuses the paid roster result if confirmation failed and does not add newly estimated windows', async () => {
+  const draft = { ...roster, status: 'DRAFT' }
+  vi.mocked(characters.fetchCharacterRoster).mockResolvedValue(draft as never)
+  vi.mocked(characters.confirmCharacterRoster).mockRejectedValueOnce(new Error('确认请求中断'))
+  await start()
+  expect(jobs.createJob).not.toHaveBeenCalled()
+  vi.mocked(jobs.estimateRange).mockResolvedValue({ ...estimate, windows: [
+    ...estimate.windows!, { ...estimate.windows![0], window_id: 'later' },
+  ] })
+  vi.mocked(jobs.createJob).mockImplementation(async () => job('COMPLETED'))
+  await retryBatchTask('b1', 'roster:c1')
+  expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
+  expect(characters.confirmCharacterRoster).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(jobs.createJob).mock.calls.map(([input]) => input.selectedWindowIds)).toEqual([['w1'], ['w2']])
+  expect(usage).toHaveBeenLastCalledWith(30)
+})
+
+it('preserves retry evidence of another window when relaunching a drained pool', async () => {
+  vi.mocked(jobs.createJob).mockImplementation(async () => job('FAILED'))
+  await start()
+  type Requests = { requests: Record<string, { jobId: string }> }
+  const sibling = readJournal<Requests>('batch:b1')!.requests['dialogue:c1:w2']
+  vi.mocked(jobs.estimateRange).mockResolvedValue(estimate)
+  vi.mocked(jobs.createJob).mockImplementation(async () => job('COMPLETED'))
+  await retryBatchTask('b1', 'dialogue:c1:w1')
+  expect(readJournal<Requests>('batch:b1')!.requests['dialogue:c1:w2']).toEqual(sibling)
+  expect(books.completeChapterProcessing).not.toHaveBeenCalled()
+})
+
+it('preserves an unknown submission key until the original request can be ruled out', async () => {
+  vi.mocked(jobs.createJob).mockRejectedValueOnce(new Error('未收到响应'))
+  await start()
+  const original = vi.mocked(jobs.createJob).mock.calls[0][0]
+  vi.mocked(jobs.createJob).mockResolvedValue(job('COMPLETED'))
+  await retryBatchTask('b1', 'dialogue:c1:w1')
+  expect(jobs.createJob).toHaveBeenLastCalledWith(original)
+})
+
+it('only finalizes the chapter when automatic retry finds every dialogue window saved', async () => {
+  vi.mocked(characters.fetchCharacterRoster).mockRejectedValue(new Error('名单已过期'))
+  await runBatchProcessing({ bookId: 'b1', bookVersionId: 'v1', requested: [chapter], expandable: true,
+    plans: [{ chapter, estimate: { ...estimate, windows: [] }, completedWindows: 2, totalWindows: 2, reuseRoster: true }],
+    preferences: { ...getProcessingPreferences(), profileId: 'p1' } })
+  expect(characters.analyzeCharacterRoster).not.toHaveBeenCalled()
+  expect(jobs.createJob).not.toHaveBeenCalled()
+  expect(books.completeChapterProcessing).toHaveBeenCalledOnce()
 })

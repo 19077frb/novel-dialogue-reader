@@ -270,10 +270,14 @@ def test_only_local_validation_failure_offers_saved_result_revalidation(migrated
         saved_archive = attempt.call_archive
         session.commit()
     action = client.get(f"/api/jobs/{job['id']}/recovery").json()["data"]["actions"][0]
-    assert action["action"] == ("resume" if error_kind is None else "run")
     if error_kind is not None:
+        assert action["action"] == "new_job" and action["paid"] is True
+        assert action["endpoint"].endswith("/character-roster/analyze")
+        # The old /run shortcut on a failed job never dispatched a new call.
+        result = client.post(f"/api/jobs/{job['id']}/run").json()["data"]
+        assert result["state"] == "FAILED" and result["calls"] == 0
         return
-    assert action["paid"] is False
+    assert action["action"] == "resume" and action["paid"] is False
     monkeypatch.setattr("ndr.jobs.roster._build_adapter",
                         lambda *_: pytest.fail("Local revalidation must not call provider"))
     assert client.post(f"/api/jobs/{job['id']}/resume").status_code == 202

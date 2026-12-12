@@ -389,7 +389,7 @@ def test_rate_limit_retries_are_bounded(
     assert outcome.state is JobState.FAILED
     recovery = fake_provider_client.get(f"/api/jobs/{strict['id']}/recovery").json()["data"]
     actions = {item["action"]: item for item in recovery["actions"]}
-    assert "run" in actions and actions["run"]["paid"] is True
+    assert "run" not in actions and actions["new_job"]["paid"] is True
     assert _content_readable(fake_provider_client, book_id)
 
 
@@ -470,4 +470,144 @@ def test_missing_credential_is_explainable_and_recoverable(
     assert recovery["requires_credential"] is True
     assert "open_settings" in actions
     assert actions["open_settings"]["paid"] is False
+    assert "run" not in actions
     assert _content_readable(fake_provider_client, book_id)
+
+
+class SimulatedExit(BaseException):
+    """Bypass the worker exception handler, leaving only already committed writes."""
+
+
+def test_pause_during_backoff_prevents_next_attempt(fake_provider_client, factory, monkeypatch):
+    from ndr.jobs import scheduler
+    from ndr.llm.adapters.fake import FakeProviderAdapter
+
+    client = fake_provider_client
+    job = _create_job(client, book_id=import_sample(client)["book_id"],
+                      profile_id=_create_profile(client, name="退避时暂停"), key="pause-backoff")
+    adapter = FakeProviderAdapter(script_mode="rate_limited_once")
+
+    def pause(*_):
+        response = client.post(f"/api/jobs/{job['id']}/pause")
+        assert response.json()["data"]["state"] == "PAUSING"
+        return 0
+
+    monkeypatch.setattr(scheduler, "backoff_seconds", pause)
+    outcome = run_job(factory, client.app.state.settings, job_id=job["id"],
+                      adapter_factory=lambda *_: adapter)
+    assert outcome.state is JobState.PAUSED
+    assert len(adapter.calls) == 1
+    with factory() as session:
+        assert [row.state for row in session.scalars(select(InferenceRun))] == [
+            InferenceRunState.FAILED
+        ]
+    recovery = client.get(f"/api/jobs/{job['id']}/recovery").json()["data"]
+    assert recovery["unknown_runs"] == 0 and recovery["unknown_usage_runs"] == 1
+    assert recovery["actions"][0]["paid"] is True
+
+
+def test_restart_before_first_call_offers_one_explicit_resume(fake_provider_client, factory):
+    client = fake_provider_client
+    job_id = _create_job(
+        client, book_id=import_sample(client)["book_id"],
+        profile_id=_create_profile(client, name="首个请求前中断"), key="restart-before-first",
+    )["id"]
+    with transaction(factory) as session:
+        session.get(Job, job_id).state = JobState.RUNNING
+    recover_on_startup(factory)
+    recovery = client.get(f"/api/jobs/{job_id}/recovery").json()["data"]
+    assert recovery["state"] == "PAUSED"
+    assert recovery["actions"][0]["action"] == "resume" and recovery["actions"][0]["paid"]
+    assert not _job_row(client.app.state.settings, job_id)["runs"]
+    for _ in range(2):
+        assert client.post(f"/api/jobs/{job_id}/resume").status_code == 202
+    with factory() as session:
+        assert session.get(Job, job_id).state is JobState.COMPLETED
+        assert len(list(session.scalars(select(InferenceRun)))) == 1
+
+
+@pytest.mark.parametrize("phase", [
+    "timeout", "primary", "review", "after_review", "changed_stage", "changed_window", "corrupt",
+])
+def test_restart_between_receipt_and_progress(
+    fake_provider_client, factory, monkeypatch, phase,
+):
+    from ndr.jobs import scheduler
+    from ndr.jobs.resumption import admit_job_resume
+    from ndr.llm.adapters.fake import FakeProviderAdapter
+
+    client = fake_provider_client
+    settings = client.app.state.settings
+    job_id = _create_job(
+        client, book_id=import_sample(client, "第一章 雨\n「带伞了吗？」\n「在书包里。」\n")["book_id"],
+        profile_id=_create_profile(client, name="中断边界测试"), key="restart-at-receipt",
+        budget={"max_input_tokens": 200_000, "max_recheck_rounds": 2},
+    )["id"]
+    with transaction(factory) as session:
+        job = session.get(Job, job_id)
+        job.range_json = json.dumps({**json.loads(job.range_json), "force_reprocess": True})
+
+    adapter = FakeProviderAdapter(script_mode="timeout_once" if phase == "timeout" else "")
+
+    def execute():
+        return run_job(factory, settings, job_id=job_id, adapter_factory=lambda *_: adapter)
+
+    point = "_run_recheck_pass" if phase == "after_review" else "save_returned_receipt"
+    save = getattr(scheduler, point)
+    calls_at_exit = 1 if phase in {"timeout", "primary"} else 2
+
+    def interrupt(*args, **kwargs):
+        result = save(*args, **kwargs)
+        if len(adapter.calls) == calls_at_exit:
+            raise SimulatedExit
+        return result
+
+    with monkeypatch.context() as crash:
+        crash.setattr(scheduler, point, interrupt)
+        with pytest.raises(SimulatedExit):
+            execute()
+
+    recover_on_startup(factory)
+    assert not recover_on_startup(factory).interrupted_jobs
+    assert len(adapter.calls) == calls_at_exit
+    if phase == "timeout":
+        with factory() as session:
+            assert session.get(Job, job_id).state is JobState.NEEDS_RECONCILIATION
+            assert session.scalar(select(InferenceRun.state)) is InferenceRunState.UNKNOWN_OUTCOME
+        assert execute().state is JobState.NEEDS_RECONCILIATION
+        assert len(adapter.calls) == 1
+        return
+    if phase in {"changed_stage", "changed_window", "corrupt"}:
+        from ndr.storage.run_archive import decode_archive, encode_archive
+
+        with transaction(factory) as session:
+            job = session.get(Job, job_id)
+            checkpoint = json.loads(job.checkpoint_json)
+            run = session.get(InferenceRun, checkpoint["review_pass"]["pending"][-1])
+            if phase == "changed_stage":
+                archive = decode_archive(run.call_archive)
+                archive["request"]["review_stage"] = "other"
+                run.call_archive = encode_archive(archive)
+            elif phase == "changed_window":
+                run.window_id = "changed"
+                checkpoint["dialogue_receipts"] = {"changed": [run.id]}
+                job.checkpoint_json = json.dumps(checkpoint)
+            else:
+                run.call_archive = b"corrupt"
+        for _ in range(2):
+            with transaction(factory) as session:
+                assert admit_job_resume(session, settings, session.get(Job, job_id))
+            assert execute().state is JobState.PARTIAL
+            assert len(adapter.calls) == calls_at_exit
+        return
+    with transaction(factory) as session:
+        assert admit_job_resume(session, settings, session.get(Job, job_id))
+    outcome = execute()
+    assert outcome.state is JobState.COMPLETED, outcome.errors
+    # One primary and two different review rounds, independent of the crash point.
+    assert len(adapter.calls) == 3
+    assert outcome.recheck_calls == 3 - calls_at_exit
+    with factory() as session:
+        assert list(session.scalars(select(InferenceRun.state))) == [InferenceRunState.SUCCEEDED] * 3
+        checkpoint = json.loads(session.get(Job, job_id).checkpoint_json)
+        assert list(checkpoint["review_rounds"].values()) == [2]

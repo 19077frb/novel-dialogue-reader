@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..diagnostics import log_event
@@ -22,9 +22,8 @@ from ..domain.enums import CredentialMode, InferenceRunState, JobKind, JobState
 from ..domain.recovery import JobRecoveryOut, RecoveryActionOut
 from ..jobs.output_recovery import output_rejected
 from ..jobs.scheduler import reconcile_stale_runs
-from ..jobs.service import job_windows
 from ..json_values import json_object
-from ..storage.models import InferenceRun, Job
+from ..storage.models import InferenceRun, Job, JobWindow
 
 RECOVERY_VERSION = "recovery-1"
 
@@ -63,10 +62,10 @@ def recovery_actions(
         action="resume",
         label="继续处理剩余窗口",
         detail=(
-            "从检查点继续：已完成窗口直接复用，"
-            f"剩余 {remaining_windows} 个窗口会重新调用模型（可能计费）。"
+            f"复用已完成的窗口，剩余 {remaining_windows} 个窗口和后续复核可能调用模型。"
+            if remaining_windows else "继续原任务，尚未执行的步骤或后续复核仍可能调用模型。"
         ),
-        paid=remaining_windows > 0,
+        paid=True,
         endpoint="POST /api/jobs/{id}/resume",
     )
     pause = RecoveryActionOut(
@@ -143,11 +142,9 @@ def recovery_actions(
             ),
         ]
         return actions
-    # FAILED
-    actions = [run_now]
-    if requires_credential:
-        actions = [open_settings, run_now]
-    return actions
+    # /run only executes a queued job. A failed job needs a new request or a
+    # specific receipt recovery action selected below.
+    return [open_settings] if requires_credential else []
 
 
 def recovery_summary(state: JobState, *, remaining_windows: int, unknown_runs: int) -> str:
@@ -176,19 +173,15 @@ def job_recovery(
 ) -> JobRecoveryOut:
     """任务恢复状态：动作 + 说明 + 剩余窗口 + 未知用量/未知结果计数。"""
 
-    rows = job_windows(session, job.id)
-    done = sum(1 for row in rows if row.state is JobState.COMPLETED)
-    remaining = sum(
-        1 for row in rows if row.state is not JobState.COMPLETED
-    )
-    runs = list(
-        session.execute(select(InferenceRun).where(InferenceRun.job_id == job.id)).scalars()
-    )
-    unknown_runs = sum(
-        1
-        for run in runs
-        if run.state is InferenceRunState.UNKNOWN_OUTCOME or run.usage_json is None
-    )
+    total, done = session.execute(select(
+        func.count(), func.count().filter(JobWindow.state == JobState.COMPLETED),
+    ).where(JobWindow.job_id == job.id)).one()
+    remaining = total - done
+    attempts, unknown_runs, unknown_usage = session.execute(select(
+        func.count(),
+        func.count().filter(InferenceRun.state == InferenceRunState.UNKNOWN_OUTCOME),
+        func.count().filter(InferenceRun.usage_json.is_(None)),
+    ).where(InferenceRun.job_id == job.id)).one()
     snapshot = profile_snapshot_of(job)
     mode = str(snapshot.get("credential_mode", CredentialMode.NONE.value))
     requires_credential = mode != CredentialMode.NONE.value and has_credential is False
@@ -206,16 +199,32 @@ def job_recovery(
             unknown_runs=unknown_runs,
             requires_credential=requires_credential,
         ),
-        windows_total=len(rows),
+        windows_total=total,
         windows_done=done,
         remaining_windows=remaining,
         unknown_runs=unknown_runs,
-        unknown_usage_runs=sum(1 for run in runs if run.usage_json is None),
+        unknown_usage_runs=unknown_usage,
         retry_in_seconds=int(retry_in) if isinstance(retry_in, int) else None,
         requires_credential=requires_credential,
         last_error=job.last_error,
         updated_at=job.updated_at.isoformat(),
     )
+    if job.state is JobState.FAILED:
+        if job.kind in {JobKind.INFERENCE, JobKind.RECHECK, JobKind.RECOMPUTE}:
+            result.actions.append(RecoveryActionOut(
+                action="new_job", label="核实后重试未完成窗口",
+                detail="先核对失败原因和费用，再到任务队列重试失败项，或在预览与处理页选择未完成窗口。重新调用模型可能计费。",
+                paid=True, endpoint="POST /api/jobs",
+            ))
+            result.summary = "已保存的对白会保留。请先核对失败原因，再重试未完成的部分。"
+        elif job.kind is JobKind.CHARACTER_ROSTER:
+            result.summary = "请先核对失败原因，再到预览与处理页重新分析本章人物，可能再次计费。"
+            result.actions.append(RecoveryActionOut(
+                action="new_job", label="核实后重新分析本章人物",
+                detail="在预览与处理页选择对应章节，再分析本章人物。重新调用模型可能计费。",
+                paid=True,
+                endpoint="POST /api/books/{book_id}/chapters/{chapter_id}/character-roster/analyze",
+            ))
     if output_rejected(job):
         if job.kind in {JobKind.CHARACTER_ROSTER, JobKind.CHARACTER_MERGE}:
             result.actions = []
@@ -258,8 +267,11 @@ def job_recovery(
                 paid=False, endpoint="POST /api/jobs/{id}/resume",
             )]
             result.summary = "模型已返回，人物结果尚未保存完成，可以直接恢复。"
-    if job.state is JobState.PAUSED and progress.get("stage") == "start_busy" and not runs:
-        result.summary = "启动时数据库繁忙，尚未发出模型请求。"
+    if (job.state is JobState.PAUSED and not attempts
+            and progress.get("stage") in {"start_busy", "interrupted"}):
+        result.summary = ("启动时数据库繁忙，尚未发出模型请求。"
+                          if progress.get("stage") == "start_busy"
+                          else "任务在发出请求前中断，可以重新启动。")
         result.actions = [RecoveryActionOut(
             action="resume", label="重新启动任务",
             detail="继续使用原任务的配置和范围，调用模型可能产生费用。",

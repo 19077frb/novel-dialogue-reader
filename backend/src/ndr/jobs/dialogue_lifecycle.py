@@ -8,7 +8,7 @@ import threading
 from sqlalchemy import select
 
 from ..domain.enums import InferenceRunState, JobKind, JobState
-from ..llm.errors import ProviderError, ProviderErrorKind
+from ..llm.errors import KIND_TO_CODE, ProviderError, ProviderErrorKind
 from ..llm.receipt import ProviderResult
 from ..storage.models import InferenceRun, Job, JobWindow
 from ..storage.run_archive import decode_archive
@@ -17,6 +17,10 @@ from ..storage.transactions import database_error_detail, finish_local_write
 DIALOGUE_KINDS = {JobKind.INFERENCE, JobKind.RECHECK, JobKind.RECOMPUTE}
 _guard = threading.Lock()
 _active: set[str] = set()
+
+
+class DispatchPaused(Exception):
+    """A pause was committed before the next remote attempt was admitted."""
 
 
 class ReceiptRecoveryError(ValueError):
@@ -68,6 +72,9 @@ def settle_interrupted(factory, job_id: str, error: Exception, *, startup=False)
             return job.state
         rows = list(session.scalars(select(JobWindow).where(JobWindow.job_id == job_id)))
         completed = {row.window_id for row in rows if row.state is JobState.COMPLETED}
+        checkpoint = json.loads(job.checkpoint_json or "{}")
+        pending_reviews = set(checkpoint.get("review_pass", {}).get("pending", ()))
+        unfinished = {row.window_id for row in rows if row.state is not JobState.COMPLETED}
         receipts: dict[str, list[str]] = {}
         unknown: set[str] = set()
         runs = list(session.scalars(select(InferenceRun).where(
@@ -77,8 +84,6 @@ def settle_interrupted(factory, job_id: str, error: Exception, *, startup=False)
         for run in runs:
             archive = returned_archive(run)
             if archive is not None:
-                if run.window_id not in completed:
-                    receipts.setdefault(run.window_id, []).append(run.id)
                 raw = archive.get("adapter_result")
                 raw = raw if isinstance(raw, dict) else {}
                 remote_error = archive.get("error")
@@ -89,6 +94,23 @@ def settle_interrupted(factory, job_id: str, error: Exception, *, startup=False)
                 if isinstance(usage, dict) and not usage.get("unknown"):
                     run.usage_json = json.dumps(usage, ensure_ascii=False)
                 run.elapsed_ms = archive.get("elapsed_ms") or run.elapsed_ms
+                # The transport archive is committed before the result is classified.
+                # A timeout record is evidence of an uncertain call, never a usable answer.
+                kind = remote_error.get("kind")
+                if kind in {ProviderErrorKind.TIMEOUT, ProviderErrorKind.UNKNOWN_OUTCOME}:
+                    if run.state is InferenceRunState.DISPATCHED:
+                        run.state = InferenceRunState.UNKNOWN_OUTCOME
+                        run.error_code = KIND_TO_CODE[kind].value
+                        unknown.add(run.window_id)
+                    continue
+                if (run.state is InferenceRunState.FAILED and kind in {
+                    ProviderErrorKind.RATE_LIMITED, ProviderErrorKind.CONNECTION_FAILED,
+                }):
+                    continue  # A settled backoff attempt is not a pending result.
+                # Reviews can share the ID of an already committed primary window.
+                if (run.window_id in unfinished or run.id in pending_reviews
+                        or run.state is InferenceRunState.DISPATCHED):
+                    receipts.setdefault(run.window_id, []).append(run.id)
                 if run.state is InferenceRunState.DISPATCHED:
                     # Receipt exists, but semantic application did not finish.
                     run.state = InferenceRunState.FAILED
@@ -101,7 +123,11 @@ def settle_interrupted(factory, job_id: str, error: Exception, *, startup=False)
                 run.state = InferenceRunState.UNKNOWN_OUTCOME
                 run.error_code = "UNKNOWN_OUTCOME"
                 unknown.add(run.window_id)
-        checkpoint = json.loads(job.checkpoint_json or "{}")
+        # A second interruption must not turn a missing/corrupt receipt into permission
+        # to call the model again. Successful writes consume these IDs atomically.
+        for key, ids in checkpoint.get("dialogue_receipts", {}).items():
+            if ids:
+                receipts[key] = list(dict.fromkeys([*ids, *receipts.get(key, [])]))
         checkpoint["dialogue_receipts"] = receipts
         job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
         for row in rows:
@@ -111,12 +137,16 @@ def settle_interrupted(factory, job_id: str, error: Exception, *, startup=False)
                 row.state = JobState.NEEDS_RECONCILIATION
             elif row.state is JobState.RUNNING:
                 row.state = JobState.FAILED
-        job.state = (
-            JobState.NEEDS_RECONCILIATION if unknown else
-            JobState.PAUSED if job.state is JobState.PAUSING else
-            JobState.PARTIAL if any(row.state is JobState.COMPLETED for row in rows) else
-            JobState.FAILED
-        )
+        if unknown:
+            job.state = JobState.NEEDS_RECONCILIATION
+        elif job.state is JobState.PAUSING or (startup and not runs and not completed):
+            job.state = JobState.PAUSED
+        else:
+            job.state = JobState.PARTIAL if completed else JobState.FAILED
+        if isinstance(error, DispatchPaused) and job.state is JobState.PAUSED:
+            job.progress_json = json.dumps({"stage": "paused", "windows_done": len(completed)})
+            job.last_error = None
+            return job.state
         detail = database_error_detail(error)
         from .local_finalization import PendingLocalWrite
         if isinstance(error, PendingLocalWrite):
@@ -177,9 +207,25 @@ def restore_dispatch(session, *, job_id, window_id, request, snapshot, fingerpri
         result.restored_attempt = True
         result.dispatch_attempts = 0
         return result, None, run.id, run.elapsed_ms or 0
-    if found_stage:
+    if found_stage or (ids and stage is None):
         raise ReceiptRecoveryError("对白回执与当前人物、原文或模型配置不一致；不会自动重发")
     return None
+
+
+def verify_review_step(checkpoint, *, parent, round_index, window_ids):
+    """A pending receipt must still be the next part of this review round."""
+    step = checkpoint.get("review_pass", {})
+    pending = set(step.get("pending", ()))
+    if not pending:
+        return
+    expected = {key for key, ids in checkpoint.get("dialogue_receipts", {}).items()
+                if pending.intersection(ids)}
+    if not expected:
+        return  # The previous attempt was explicitly reconciled or ended in backoff.
+    done = set(step.get("done", ()))
+    next_id = next((key for key in window_ids if key not in done), None)
+    if step.get("parent") != parent or step.get("round") != round_index or expected != {next_id}:
+        raise ReceiptRecoveryError("待保存复核与当前窗口或轮次不一致；不会自动重发")
 
 
 def verify_receipts(session, *, job_id, window_id, snapshot, fingerprint_for, primary):

@@ -8,7 +8,7 @@ import { updateGeneralSettings } from '../src/settings/preferences'
 
 vi.mock('../src/api/books', () => ({ fetchChapters: vi.fn(), fetchProcessingStatus: vi.fn() }))
 vi.mock('../src/api/jobs', async importOriginal => ({ ...await importOriginal<typeof import('../src/api/jobs')>(), estimateRange: vi.fn() }))
-vi.mock('../src/components/BatchProcessor', () => ({ automaticChapterFilter: vi.fn(), automaticAllowance: vi.fn(), refreshAutomaticAllowance: vi.fn(), appendAutomaticProcessing: vi.fn(), canAppendAutomaticProcessing: vi.fn(), hasBatchWork: vi.fn(), hasUnresolvedChapterResult: vi.fn(), isBatchRunning: vi.fn(), requestBatchStop: vi.fn(), runBatchProcessing: vi.fn() }))
+vi.mock('../src/components/BatchProcessor', () => ({ automaticChapterFilter: vi.fn(), automaticAllowance: vi.fn(), refreshAutomaticAllowance: vi.fn(), appendAutomaticProcessing: vi.fn(), canAppendAutomaticProcessing: vi.fn(), hasBatchWork: vi.fn(), hasUnresolvedChapterResult: vi.fn(), isBatchRunning: vi.fn(), stopAutomaticBatches: vi.fn(), runBatchProcessing: vi.fn() }))
 const chapters = [0, 1, 2, 3].map(index => ({ id: `c${index}`, ordinal: index, title: `第${index}章`, start_cp: index * 100, end_cp: index * 100 + 100, dialogue_processed: index === 0 }))
 const preferences = { ...getProcessingPreferences(), profileId: 'p1', concurrency: 2, tokenLimit: null }
 beforeEach(() => {
@@ -18,7 +18,7 @@ beforeEach(() => {
   vi.mocked(books.fetchProcessingStatus).mockResolvedValue({ active_jobs: 0 })
   vi.mocked(books.fetchChapters).mockResolvedValue(chapters)
   vi.mocked(jobs.estimateRange).mockResolvedValue({ total_tokens: 100, windows: [] } as never)
-  vi.mocked(batch.runBatchProcessing).mockImplementation(async input => { input.onUsage?.(25); input.onFinished?.() })
+  vi.mocked(batch.runBatchProcessing).mockImplementation(async input => { input.onPoolReady?.(); input.onUsage?.(25); input.onFinished?.() })
 })
 
 it('filters automatic estimates and dispatch, and readmits skipped chapters when the filter is disabled', async () => {
@@ -53,6 +53,16 @@ it('selects the current and next N chapters, skips completed and attempted chapt
   expect(batch.runBatchProcessing).toHaveBeenCalledTimes(2)
 })
 
+it('starts a new version with its own allowance after a previous version was blocked', async () => {
+  const capped = { ...preferences, tokenLimit: 20 }
+  await scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, capped)
+  await scheduleAutomaticProcessing('b1', 'v1', 'c2', 0, capped)
+  expect(autoMessage('b1')).toContain('额度已用完')
+  await scheduleAutomaticProcessing('b1', 'v2', 'c1', 0, capped)
+  expect(batch.runBatchProcessing).toHaveBeenCalledTimes(2)
+  expect(batch.runBatchProcessing).toHaveBeenLastCalledWith(expect.objectContaining({ bookVersionId: 'v2', initialSpent: 0 }))
+})
+
 it('plans automatic work with the frozen shared dialogue strategy', async () => {
   await scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, { ...preferences, dialogueStrategy: 'complete-review', maxRecheckRounds: 1,
     rosterRepairEnabled: true, maxRosterRepairs: 2, maxFormatRetries: 3 })
@@ -76,7 +86,7 @@ it('waits for manual jobs and never overlaps another automatic dispatch', async 
   await scheduleAutomaticProcessing('b2', 'v1', 'c1', 1, preferences)
   expect(batch.runBatchProcessing).not.toHaveBeenCalled()
   let release!: () => void
-  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(input => new Promise(resolve => { input.onPoolReady?.(); release = resolve }))
   const first = scheduleAutomaticProcessing('b2', 'v1', 'c1', 1, preferences)
   await vi.waitFor(() => expect(batch.runBatchProcessing).toHaveBeenCalledTimes(1))
   await scheduleAutomaticProcessing('b3', 'v1', 'c1', 1, preferences)
@@ -100,7 +110,7 @@ it('manual unprocessed clears only that chapter admission record, preserving usa
 
 it('rechecks a manual unprocessed chapter after its cancelled in-flight work finally releases admission', async () => {
   let release!: () => void
-  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(input => new Promise(resolve => { input.onPoolReady?.(); release = resolve }))
   const first = scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
   await vi.waitFor(() => expect(batch.runBatchProcessing).toHaveBeenCalledTimes(1))
   vi.mocked(batch.canAppendAutomaticProcessing).mockReturnValue(true)
@@ -150,7 +160,7 @@ it('blocks at the cumulative limit and does not automatically retry paid failure
 
 it('appends newly visible chapters while the current pool is still busy without starting another batch', async () => {
   let release!: () => void
-  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(input => new Promise(resolve => { input.onPoolReady?.(); release = resolve }))
   const first = scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
   await vi.waitFor(() => expect(batch.runBatchProcessing).toHaveBeenCalledTimes(1))
   vi.mocked(batch.canAppendAutomaticProcessing).mockReturnValue(true)
@@ -163,4 +173,61 @@ it('appends newly visible chapters while the current pool is still busy without 
   await scheduleAutomaticProcessing('b1', 'v1', 'c2', 0, preferences)
   expect(batch.appendAutomaticProcessing).toHaveBeenCalledTimes(1)
   release(); await first
+})
+
+it('honours a stop while the final admission check is in flight', async () => {
+  let release!: () => void
+  vi.mocked(books.fetchProcessingStatus).mockResolvedValueOnce({ active_jobs: 0 }).mockImplementationOnce(
+    () => new Promise(resolve => { release = () => resolve({ active_jobs: 0 }) }))
+  const planning = scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
+  await vi.waitUntil(() => Boolean(release))
+  stopAutomaticProcessing()
+  release()
+  await planning
+  expect(batch.runBatchProcessing).not.toHaveBeenCalled()
+  expect(autoMessage('b1')).toContain('停止')
+})
+
+it('discards a plan from a previous reader position without marking its chapter attempted', async () => {
+  const controller = new AbortController()
+  let release!: () => void
+  vi.mocked(jobs.estimateRange).mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ total_tokens: 100, windows: [] } as never)
+  }))
+  const planning = scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences, undefined, controller.signal)
+  await vi.waitUntil(() => Boolean(release))
+  controller.abort()
+  release()
+  await planning
+  expect(batch.runBatchProcessing).not.toHaveBeenCalled()
+  await scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
+  expect(batch.runBatchProcessing).toHaveBeenCalledTimes(1)
+})
+
+it('does not promote a late append estimate into a fresh automatic batch', async () => {
+  vi.mocked(batch.canAppendAutomaticProcessing).mockReturnValueOnce(true).mockReturnValue(false)
+  await scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
+  expect(batch.runBatchProcessing).not.toHaveBeenCalled()
+})
+
+it('invalidates delayed admission and avoids overwriting a stop with a network error', async () => {
+  vi.mocked(batch.runBatchProcessing).mockImplementationOnce(async plan => {
+    stopAutomaticProcessing()
+    expect(plan.canStart?.()).toBe(false)
+    throw new Error('迟到的网络错误')
+  })
+  await scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
+  expect(autoMessage('b1')).toContain('已停止')
+})
+
+it('reserves only unfinished windows on an automatic retry and reuses confirmed people', async () => {
+  vi.mocked(jobs.estimateRange).mockResolvedValue({ total_tokens: 120, windows: [
+    { window_id: 'saved', processing_status: 'completed', estimated_tokens: 100 },
+    { window_id: 'left', processing_status: 'failed', estimated_tokens: 20 },
+  ] } as never)
+  await scheduleAutomaticProcessing('b1', 'v1', 'c1', 0, preferences)
+  expect(vi.mocked(batch.runBatchProcessing).mock.calls[0][0].plans).toMatchObject([{
+    completedWindows: 1, totalWindows: 2, reuseRoster: true,
+    estimate: { total_tokens: 20, windows: [{ window_id: 'left' }] },
+  }])
 })

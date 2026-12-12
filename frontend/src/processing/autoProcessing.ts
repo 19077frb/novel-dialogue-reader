@@ -5,21 +5,24 @@ import { estimateRosterTokens } from './preferences'
 import { mapWithConcurrency } from './concurrency'
 import { getGeneralSettings } from '../settings/preferences'
 import { chapterFilterReason, normalizeChapterFilter } from './chapterFilter'
-import { automaticChapterFilter } from '../components/BatchProcessor'
-import { appendAutomaticProcessing, automaticAllowance, refreshAutomaticAllowance, canAppendAutomaticProcessing, hasBatchWork, hasUnresolvedChapterResult, isBatchRunning, requestBatchStop, runBatchProcessing } from '../components/BatchProcessor'
+import { automaticChapterFilter, appendAutomaticProcessing, automaticAllowance, refreshAutomaticAllowance, canAppendAutomaticProcessing, hasBatchWork, hasUnresolvedChapterResult, isBatchRunning, stopAutomaticBatches, runBatchProcessing } from '../components/BatchProcessor'
 
-interface AutoSession { spent: number; attempted: Set<string>; blocked: boolean; message: string; checked: string; revision: number }
+interface AutoSession { versionId?: string; spent: number; attempted: Set<string>; blocked: boolean; message: string; checked: string; revision: number }
 const sessions = new Map<string, AutoSession>()
 const planningBooks = new Map<string, symbol>()
 let activeBook: string | null = null
-function sessionFor(bookId: string) {
-  if (!sessions.has(bookId)) sessions.set(bookId, { spent: 0, attempted: new Set(), blocked: false, message: '', checked: '', revision: 0 })
+function sessionFor(bookId: string, versionId?: string) {
+  const previous = sessions.get(bookId)
+  if (!previous || versionId && previous.versionId !== versionId) {
+    if (previous) previous.revision += 1
+    sessions.set(bookId, { versionId, spent: 0, attempted: new Set(), blocked: false, message: '', checked: '', revision: 0 })
+  }
   return sessions.get(bookId)!
 }
 export function autoMessage(bookId: string) { return sessionFor(bookId).message }
-export function autoBusy(bookId: string) { return activeBook === bookId }
+export function autoBusy(bookId: string) { return activeBook === bookId || isBatchRunning(bookId) }
 export function notifyManualChapterStatus(bookId: string, versionId: string, chapterId: string, processed: boolean) {
-  const session = sessionFor(bookId)
+  const session = sessionFor(bookId, versionId)
   const key = `${versionId}:${chapterId}`
   if (processed) session.attempted.add(key)
   else session.attempted.delete(key)
@@ -27,28 +30,49 @@ export function notifyManualChapterStatus(bookId: string, versionId: string, cha
   session.revision += 1
 }
 export function resetAutomaticProcessing(bookId: string) {
-  if (activeBook === bookId) return
+  if (autoBusy(bookId) || refreshAutomaticAllowance(bookId) === false) return false
   sessions.delete(bookId)
-  refreshAutomaticAllowance(bookId)
+  return true
 }
 export function stopAutomaticProcessing() {
-  if (!activeBook) return
-  sessionFor(activeBook).blocked = true
-  sessionFor(activeBook).message = '自动处理已停止；已发送的请求会完成后退出。'
-  if (isBatchRunning(activeBook)) requestBatchStop(activeBook)
+  const pending = new Set(planningBooks.keys())
+  if (activeBook) pending.add(activeBook)
+  for (const bookId of pending) {
+    const session = sessionFor(bookId)
+    session.blocked = true
+    session.revision += 1
+    session.message = '自动处理已停止，已发送的请求会完成后退出。'
+  }
+  stopAutomaticBatches()
 }
 
 /** Called only by an explicitly enabled reader; no retries of failed paid calls. */
 export async function scheduleAutomaticProcessing(bookId: string, bookVersionId: string, chapterId: string,
-  lookAhead: number, preferences: ProcessingPreferences, onFinished: () => void = () => undefined) {
-  const session = sessionFor(bookId)
-  session.spent = automaticAllowance(bookId) ?? session.spent
+  lookAhead: number, preferences: ProcessingPreferences, onFinished: () => void = () => undefined, signal?: AbortSignal) {
+  const session = sessionFor(bookId, bookVersionId)
+  let allowance
+  try { allowance = automaticAllowance(bookId, bookVersionId) }
+  catch (error) {
+    session.message = error instanceof Error ? error.message : '读取自动任务记录失败，请先检查任务队列。'
+    return
+  }
+  session.spent = allowance?.spent ?? session.spent
   const strategyReason = dialogueStrategyDisabledReason(preferences.dialogueStrategy, preferences.maxRecheckRounds)
   if (strategyReason) { session.message = strategyReason; return }
   const appending = canAppendAutomaticProcessing(bookId, bookVersionId)
   if (planningBooks.has(bookId) || (activeBook && !appending) || (hasBatchWork() && !appending)
     || session.blocked || !preferences.profileId) return
+  if (signal?.aborted) return
+  if (!appending && allowance?.blocked) {
+    session.message = '上次自动处理未完成，请先查看任务详情。核实后可重试未完成任务，或刷新额度并重试。'
+    return
+  }
+  if (preferences.tokenLimit !== null && allowance?.unknownRuns) {
+    session.message = '上次模型调用的用量未知，无法可靠继续原额度。请先核实任务详情和费用。'
+    return
+  }
   const revision = session.revision
+  const stale = () => signal?.aborted || session.blocked || revision !== session.revision
   const chapterFilter = automaticChapterFilter(bookId) ?? normalizeChapterFilter(getGeneralSettings())
   const filterSignature = JSON.stringify(chapterFilter)
   const signature = JSON.stringify([bookVersionId, chapterId, lookAhead, preferences, revision, chapterFilter])
@@ -56,25 +80,30 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
   const planningToken = Symbol('automatic-estimate')
   planningBooks.set(bookId, planningToken)
   const releasePlanning = () => { if (planningBooks.get(bookId) === planningToken) planningBooks.delete(bookId) }
-  let ownsActiveBook = !appending
+  const ownsActiveBook = !appending
   if (ownsActiveBook) activeBook = bookId
   try {
     if (!appending) {
       const status = await fetchProcessingStatus(bookId)
+      if (stale()) return
       if (status.active_jobs > 0) { session.message = '等待当前任务结束后自动处理。'; return }
     }
     if (preferences.tokenLimit !== null && session.spent >= preferences.tokenLimit) {
       session.blocked = true; session.message = '自动处理额度已用完，请调整或刷新额度后重试。'; return
     }
     const chapters = await fetchChapters(bookId)
-    if (revision !== session.revision) return
+    if (stale()) return
     const index = chapters.findIndex(chapter => chapter.id === chapterId)
     if (index < 0) return
     const requested = chapters.slice(index, index + Math.max(0, Math.min(100, lookAhead)) + 1)
     const selected = requested.filter(chapter => {
       if (chapterFilterReason(chapter, chapterFilter)) return false
+      if (allowance?.held.includes(chapter.id)) {
+        session.message = '已跳过上次停止的章节。需要补做时，请在任务队列中重试。'
+        return false
+      }
       if (chapter.dialogue_processed || session.attempted.has(`${bookVersionId}:${chapter.id}`)) return false
-      if (hasUnresolvedChapterResult(bookId, bookVersionId, chapter.id)) {
+      if (allowance?.unresolved?.includes(chapter.id) || hasUnresolvedChapterResult(bookId, bookVersionId, chapter.id)) {
         session.message = '本章请求结果尚不明确，请在预览与处理中查看任务详情后恢复。'
         return false
       }
@@ -86,11 +115,19 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
       session.checked = signature; return
     }
     session.message = '正在估算当前章与后续章节（不消耗模型额度）…'
-    const plans = await mapWithConcurrency(selected, 4, async chapter => ({ chapter,
-      estimate: await estimateRange(bookId, { bookVersionId,
+    const plans = await mapWithConcurrency(selected, 4, async chapter => {
+      const estimate = await estimateRange(bookId, { bookVersionId,
         range: { chapterId: chapter.id, startCp: chapter.start_cp, endCp: chapter.end_cp, dialogueStrategy: preferences.dialogueStrategy },
-        readingMode: 'reread', budget: { maxInputTokens: null, maxOutputTokens: null, maxRecheckRounds: preferences.maxRecheckRounds } }) }))
-    if (session.blocked || revision !== session.revision) return
+        readingMode: 'reread', budget: { maxInputTokens: null, maxOutputTokens: null, maxRecheckRounds: preferences.maxRecheckRounds } })
+      if (chapter.processing_status_override === false) return { chapter, estimate }
+      const all = estimate.windows ?? []
+      const windows = all.filter(window => window.processing_status !== 'completed')
+      const completedWindows = all.length - windows.length
+      if (!completedWindows) return { chapter, estimate, reuseRoster: allowance?.confirmed?.includes(chapter.id) }
+      return { chapter, reuseRoster: true, totalWindows: all.length, completedWindows,
+        estimate: { ...estimate, windows, total_tokens: windows.reduce((n, w) => n + (Number(w.estimated_tokens) || 0), 0) } }
+    })
+    if (stale()) return
     if (filterSignature !== JSON.stringify(automaticChapterFilter(bookId) ?? normalizeChapterFilter(getGeneralSettings()))) return
     if (canAppendAutomaticProcessing(bookId, bookVersionId)) {
       let added = 0
@@ -104,25 +141,29 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
       if (added) session.message = `已根据当前阅读位置追加 ${added} 章，等待空闲位置处理。`
       return
     }
-    if (hasBatchWork() || (activeBook && activeBook !== bookId)) return
+    // An append estimate belongs to its original pool and must never become a new batch.
+    if (appending || hasBatchWork() || (activeBook && activeBook !== bookId)) return
     if ((await fetchProcessingStatus(bookId)).active_jobs > 0) return
-    if (revision !== session.revision) return
-    if (!ownsActiveBook) {
-      if (activeBook) return
-      ownsActiveBook = true
-      activeBook = bookId
-    }
-    selected.forEach(chapter => session.attempted.add(`${bookVersionId}:${chapter.id}`))
-    session.checked = signature
-    const estimated = plans.reduce((sum, plan) => sum + plan.estimate.total_tokens + estimateRosterTokens(plan.chapter.end_cp - plan.chapter.start_cp, preferences), 0)
+    if (stale()) return
+    const history = JSON.stringify(allowance)
+    const canStart = () => !stale() && !hasBatchWork() && activeBook === bookId
+      && history === JSON.stringify(automaticAllowance(bookId, bookVersionId))
+      && filterSignature === JSON.stringify(normalizeChapterFilter(getGeneralSettings()))
+    if (!canStart()) return
+    const estimated = plans.reduce((sum, plan) => sum + plan.estimate.total_tokens + (plan.reuseRoster ? 0 : estimateRosterTokens(plan.chapter.end_cp - plan.chapter.start_cp, preferences)), 0)
     session.message = `自动处理 ${selected.length} 章，预计约 ${estimated.toLocaleString()} Tokens。`
-    // Release local-estimate admission while the shared model pool is running.
-    releasePlanning()
     await runBatchProcessing({ bookId, bookVersionId, requested, plans, preferences, expandable: true, chapterFilter,
-      initialSpent: session.spent, onUsage: spent => { session.spent = spent },
-      onError: message => { session.blocked = Boolean(message); if (message) session.message = message },
+      canStart,
+      onPoolReady: () => {
+        selected.forEach(chapter => session.attempted.add(`${bookVersionId}:${chapter.id}`))
+        session.checked = signature
+        releasePlanning()
+      },
+      initialSpent: session.spent, initialTotalSpent: allowance?.totalSpent, initialUnknownRuns: allowance?.unknownRuns, onUsage: spent => { session.spent = spent },
+      onError: message => { if (message) { session.blocked = true; session.message = message } },
       onProgress: message => { session.message = message }, onFinished })
   } catch (reason) {
+    if (stale()) return
     session.blocked = true
     session.message = reason instanceof Error ? reason.message : '自动处理失败，请重试。'
   } finally {

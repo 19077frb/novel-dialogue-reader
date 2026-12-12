@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { fetchTaskQueue, fetchRecentJobs } from '../api/jobs'
-import { readBatchHistory } from '../processing/batchHistory'
+import { batchPhase, readBatchHistory } from '../processing/batchHistory'
 import { JobPanel, JOB_KIND_LABELS, JOB_STATE_LABELS, jobStateLabel } from '../components/JobPanel'
 import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { PaginatedItems } from '../components/ListPagination'
@@ -23,7 +23,8 @@ import { fetchProfiles, profileKeys } from '../api/profiles'
 const LABELS = { queued: '排队中', running: '处理中', completed: '已完成', failed: '失败', cancelled: '已停止' }
 
 /** Includes automatic/legacy schedulers whose pending windows have no DB job yet. */
-function legacyAdmissions(current: QueueAdmission[]): { items: QueueAdmission[]; errors: string[] } {
+function legacyAdmissions(current: QueueAdmission[]) {
+  const retries = new Map<string, QueueAdmission>()
   const ids = new Set(current.map(item => item.id))
   const errors: string[] = []
   const items = Object.keys(localStorage).flatMap(key => {
@@ -31,10 +32,20 @@ function legacyAdmissions(current: QueueAdmission[]): { items: QueueAdmission[];
     if (key.startsWith('ndr:tasks:v1:batch:')) {
       const bookId = key.slice('ndr:tasks:v1:batch:'.length)
       const saved = readJournal<{ execution: BatchExecution; snapshot: BatchProgressSnapshot }>(`batch:${bookId}`)
-      if (!saved?.execution || ids.has(saved.execution.queueId ?? '')) return []
+      if (!saved?.execution) return []
+      const original = current.find(item => item.id === saved.execution.queueId)
+      if (original) {
+        if (saved.execution.retryTaskId) {
+          const phase = batchPhase(saved.snapshot)
+          retries.set(original.id, { ...original, phase, stopRequested: saved.snapshot.stopRequested,
+            payload: { type: 'batch', work: saved.execution },
+            error: phase === 'failed' ? saved.snapshot.message : null })
+        }
+        return []
+      }
       return [{ id: `legacy:batch:${bookId}:${saved.snapshot.startedAt}`, bookId,
         versionId: saved.execution.bookVersionId, title: saved.execution.expandable ? '自动提前处理' : '已有批量范围',
-        keys: [], phase: saved.snapshot.running ? 'running' : saved.snapshot.tasks.some(task => task.state === 'failed') ? 'failed' : saved.snapshot.stopRequested ? 'cancelled' : 'completed',
+        keys: [], phase: batchPhase(saved.snapshot),
         payload: { type: 'batch', work: saved.execution }, error: null, createdAt: saved.snapshot.startedAt,
         stopRequested: saved.snapshot.stopRequested } as QueueAdmission]
     }
@@ -52,7 +63,7 @@ function legacyAdmissions(current: QueueAdmission[]): { items: QueueAdmission[];
       return []
     }
   })
-  return { items, errors }
+  return { items, errors, retries }
 }
 
 function ChapterTaskHistory({ item, chapterId, kind, windowId, onSelect }: {
@@ -155,7 +166,7 @@ function AdmissionDetails({ item, onSelect, onSelectPlanned }: { item: QueueAdmi
         state: task.tone, stateLabel: task.state, type: task.type, chapter: task.chapter || '未命名章节', window: task.window,
         error: task.error, actions: <>
           <button onClick={() => task.jobId ? onSelect(task.jobId) : onSelectPlanned(item, task)}>查看任务</button>
-          {currentBatch && task.tone === 'failed' && <BatchRetryControls bookId={item.bookId} taskId={task.id} expectedRangeId={item.id} />}
+          {currentBatch && ['failed', 'cancelled'].includes(task.tone) && <BatchRetryControls bookId={item.bookId} taskId={task.id} expectedRangeId={item.id} />}
         </> }))} />
     </CollapsibleBlock>
   </>
@@ -200,7 +211,8 @@ export default function TaskQueuePage() {
     queryFn: ({ pageParam, signal }) => fetchTaskQueue(!history, pageParam, signal),
     getNextPageParam: page => page.next_cursor ?? undefined,
     refetchInterval: query => !history || query.state.data?.pages.some(page => page.items.some(job => ['QUEUED', 'RUNNING', 'PAUSING'].includes(job.state))) ? 2000 : false })
-  const ranges = [...admissions, ...legacy.items.filter(item => !inventory || inventory.has(item.bookId))].sort((a, b) => b.createdAt - a.createdAt)
+  const ranges = [...admissions.map(item => legacy.retries.get(item.id) ?? item),
+    ...legacy.items.filter(item => !inventory || inventory.has(item.bookId))].sort((a, b) => b.createdAt - a.createdAt)
   const windowLabels = useMemo(() => {
     const labels = new Map<string, string>()
     // Read each saved range once, never query individual job details for labels.
@@ -215,7 +227,13 @@ export default function TaskQueuePage() {
   const select = (id: string) => { setSelected({ jobId: id }); setDetailRequest(value => value + 1) }
   const selectPlanned = (item: QueueAdmission, task: AdmissionTask) => { setSelected({ item, task }); setDetailRequest(value => value + 1) }
   const stop = async (item: QueueAdmission) => {
-    if (!item.id.startsWith('legacy:')) return stopAdmission(item.id)
+    if (!item.id.startsWith('legacy:')) {
+      if (item.payload.type !== 'batch' || !item.payload.work.retryTaskId) return stopAdmission(item.id)
+      const saved = readJournal<{ execution: BatchExecution; snapshot: BatchProgressSnapshot }>(`batch:${item.bookId}`)
+      if (saved?.execution.queueId !== item.id || !saved.snapshot.running
+        || saved.execution.retryTaskId !== item.payload.work.retryTaskId) throw new Error('重试范围已更新，请重新查看后停止。')
+      return requestBatchStop(item.bookId)
+    }
     if (item.payload.type === 'batch') {
       const current = readJournal<{ execution: BatchExecution; snapshot: BatchProgressSnapshot }>(`batch:${item.bookId}`)
       if (!current || `legacy:batch:${item.bookId}:${current.snapshot.startedAt}` !== item.id
