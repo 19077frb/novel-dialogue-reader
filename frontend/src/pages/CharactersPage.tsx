@@ -132,6 +132,7 @@ function CharacterEditor({ item, targets, bookId, onSaved, disabled, visibleFrom
   if (item.color_index != null && item.color_index >= 32 && !colorChoices.includes(item.color_index)) colorChoices.push(item.color_index)
   return <article className="ndr-character-card" aria-label={`人物 ${item.name}`}>
     <h3 title={item.name} style={{ color: colorForIndex(item.color_index) }}>{item.name}</h3>
+    {item.first_volume && <p className="hint">首次出现于 {item.first_volume}</p>}
     {!disabled && <DisabledHint reason={lockReason} />}
     {item.chapter_count != null && item.dialogue_count != null && <p className="hint">
       出现 {item.chapter_count} 章 · {item.dialogue_count} 句对白
@@ -170,7 +171,10 @@ function CharacterEditor({ item, targets, bookId, onSaved, disabled, visibleFrom
     {!name.trim() && <p className="hint">请填写人物姓名后再保存。</p>}
     <label className="ndr-field">合并到全书人物<select title={lockReason} value={targetId} disabled={busy} onChange={(e) => patch({ targetId: e.target.value, targetVersion: targets.find(row => row.character_id === e.target.value)?.version ?? 1, confirmMerge: false })}>
       <option value="">请选择合并目标</option>
-      {targets.filter(row => row.character_id !== item.character_id).map((row) => <option key={row.character_id} value={row.character_id} title={row.description}>{row.name}</option>)}
+      {targets.filter(row => row.character_id !== item.character_id).map(row =>
+        <option key={row.character_id} value={row.character_id} title={row.description}>
+          {row.name}{row.first_volume && ` · ${row.first_volume}`}
+        </option>)}
     </select></label>
     {target && <p className="hint">目标说明：{target.description || '暂无说明'}</p>}
     {!target && <p className="hint">请选择合并目标后再合并。</p>}

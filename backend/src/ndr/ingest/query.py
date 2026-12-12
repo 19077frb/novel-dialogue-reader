@@ -10,7 +10,7 @@ import json
 import threading
 from collections import OrderedDict
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import case, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from ..api.errors import ApiError
@@ -27,6 +27,7 @@ from ..domain.enums import ContentNodeType, ErrorCode
 from ..json_values import json_object
 from ..storage.models import Book, BookVersion, Chapter, ContentNode
 from ..storage.paths import resolve_within
+from .toc import set_filter_titles
 
 
 def version_out(version: BookVersion) -> BookVersionOut:
@@ -59,6 +60,7 @@ def book_out(
         import_status=book.import_status,
         read_position_cp=book.read_position_cp,
         read_position_version_id=book.read_position_version_id,
+        read_position_chapter_id=book.read_position_chapter_id,
         last_read_chapter_title=last_read_title,
         reading_mode=book.reading_mode,
         version=book.version,
@@ -95,39 +97,33 @@ def active_book_version_or_409(session: Session, book_id: str) -> tuple[Book, Bo
     return book, version
 
 
-def reading_chapter_titles(session: Session, books: list[Book]) -> dict[str, str | None]:
-    if not books:
-        return {}
-    return dict(
-        session.execute(
-            select(Book.id, Chapter.title)
-            .join(
-                Chapter,
-                (Chapter.book_version_id == Book.active_version_id)
-                & (Book.read_position_cp >= Chapter.start_cp)
-                & (Book.read_position_cp < Chapter.end_cp),
-            )
-            .where(Book.id.in_([book.id for book in books]))
-        ).all()
+def _reading_title():
+    """按章节主键续读。旧记录只在位置非零时匹配文字区间。"""
+    title = select(Chapter.title).where(
+        Chapter.book_version_id == Book.active_version_id
+    ).correlate(Book)
+    explicit = title.where(Chapter.id == Book.read_position_chapter_id)
+    legacy = title.where(or_(
+        Book.read_position_cp == 0,
+        (Chapter.start_cp <= Book.read_position_cp) & (Book.read_position_cp < Chapter.end_cp),
+    )).order_by(Chapter.ordinal).limit(1)
+    return case(
+        (Book.read_position_version_id.is_distinct_from(Book.active_version_id), None),
+        (Book.read_position_chapter_id.is_not(None), explicit.scalar_subquery()),
+        else_=legacy.scalar_subquery(),
     )
+
+
+def reading_chapter_title(session: Session, book: Book) -> str | None:
+    if not book.read_position_version_id or book.read_position_version_id != book.active_version_id:
+        return None
+    return session.scalar(select(_reading_title()).select_from(Book).where(Book.id == book.id))
 
 
 def list_books(
     session: Session, *, limit: int, cursor: str | None
 ) -> tuple[list[BookOut], str | None]:
-    last_title = (
-        select(Chapter.title)
-        .where(
-            Chapter.book_version_id == Book.active_version_id,
-            Book.read_position_version_id == Book.active_version_id,
-            Chapter.start_cp <= Book.read_position_cp,
-            Chapter.end_cp > Book.read_position_cp,
-        )
-        .correlate(Book)
-        .limit(1)
-        .scalar_subquery()
-    )
-    stmt = select(Book, last_title).order_by(Book.created_at, Book.id).limit(limit + 1)
+    stmt = select(Book, _reading_title()).order_by(Book.created_at, Book.id).limit(limit + 1)
     if cursor:
         stmt = stmt.where(chronological_cursor(session, Book, cursor))
     pairs = session.execute(stmt).all()
@@ -158,16 +154,18 @@ def list_books(
     return items, next_cursor
 
 
-def list_chapters(session: Session, version_id: str) -> list[ChapterOut]:
+def list_chapters(session: Session, version: BookVersion) -> list[ChapterOut]:
     stmt = (
         select(
             Chapter.id, Chapter.ordinal, Chapter.title, Chapter.start_cp, Chapter.end_cp,
             Chapter.source_href, Chapter.dialogue_processed, Chapter.processing_status_override,
         )
-        .where(Chapter.book_version_id == version_id)
+        .where(Chapter.book_version_id == version.id)
         .order_by(Chapter.ordinal)
     )
-    return [ChapterOut.model_validate(row) for row in session.execute(stmt).mappings()]
+    chapters = [ChapterOut.model_validate(row) for row in session.execute(stmt).mappings()]
+    set_filter_titles(version, chapters)
+    return chapters
 
 
 def processed_chapter_ids(session: Session, version_id: str) -> set[str]:

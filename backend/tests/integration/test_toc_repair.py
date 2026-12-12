@@ -63,12 +63,25 @@ def _rows(settings, sql):
         return db.execute(sql).fetchall()
 
 
+def _protected_rows(settings, *, legacy=False):
+    with closing(sqlite3.connect(settings.database_path)) as db:
+        db.row_factory = sqlite3.Row
+        rows = {
+            table: [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY id")]
+            for table in ("bookmarks", "jobs", "book_characters", "quotes", "content_nodes")
+        }
+    if legacy:
+        # 0028 adds exactly one nullable field. No old bookmark becomes a volume entry.
+        for mark in rows["bookmarks"]:
+            mark["volume_number"] = None
+    return rows
+
+
 def test_preview_is_read_only_apply_upgrades_and_preserves_business_data(old_library):
     settings, book_id, _ = old_library
     before = settings.database_path.read_bytes()
     chapters = _rows(settings, "SELECT id,ordinal,start_cp,end_cp,source_href FROM chapters ORDER BY ordinal")
-    protected = {table: _rows(settings, f"SELECT * FROM {table} ORDER BY id")
-                 for table in ("bookmarks", "jobs", "book_characters", "quotes", "content_nodes")}
+    protected = _protected_rows(settings, legacy=True)
     files = {path: hashlib.sha256(path.read_bytes()).digest()
              for path in settings.data_dir.rglob("*")
              if path.is_file() and path != settings.database_path}
@@ -80,8 +93,7 @@ def test_preview_is_read_only_apply_upgrades_and_preserves_business_data(old_lib
     assert outcome["business_data_unchanged"]
     assert _rows(settings, "SELECT version_num FROM alembic_version") == [(head_revision(),)]
     assert _rows(settings, "SELECT id,ordinal,start_cp,end_cp,source_href FROM chapters ORDER BY ordinal") == chapters
-    for table, rows in protected.items():
-        assert _rows(settings, f"SELECT * FROM {table} ORDER BY id") == rows
+    assert _protected_rows(settings) == protected
     assert all(hashlib.sha256(path.read_bytes()).digest() == digest for path, digest in files.items())
     backup = Path(outcome["backup_path"])
     with gzip.open(backup, "rb") as archive:
@@ -173,8 +185,7 @@ def test_metadata_restore_preserves_business_data_and_advances_version(old_libra
     chapter_sql = "SELECT id,title,ordinal,start_cp,end_cp,source_href FROM chapters ORDER BY ordinal"
     original_chapters = _rows(settings, chapter_sql)
     original_version = _rows(settings, "SELECT version FROM books")[0][0]
-    protected = {table: _rows(settings, f"SELECT * FROM {table} ORDER BY id")
-                 for table in ("bookmarks", "jobs", "book_characters", "quotes", "content_nodes")}
+    protected = _protected_rows(settings, legacy=True)
     outcome = toc_repair.repair_toc(settings, book_id)
     metadata = Path(outcome["metadata_backup_path"])
     before = settings.database_path.read_bytes()
@@ -186,8 +197,7 @@ def test_metadata_restore_preserves_business_data_and_advances_version(old_libra
     assert _rows(settings, chapter_sql) == original_chapters
     assert _rows(settings, "SELECT toc_json FROM book_versions") == [(None,)]
     assert _rows(settings, "SELECT version FROM books") == [(original_version + 2,)]
-    for table, rows in protected.items():
-        assert _rows(settings, f"SELECT * FROM {table} ORDER BY id") == rows
+    assert _protected_rows(settings) == protected
 
 
 @pytest.mark.parametrize("change", ["book_version", "chapter_title"])

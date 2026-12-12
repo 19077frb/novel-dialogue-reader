@@ -18,5 +18,6 @@ class Bookmark(IdMixin, TimestampMixin, VersionMixin, Base):
         ForeignKey("chapters.id", ondelete="CASCADE"), index=True
     )
     position_cp: Mapped[int] = mapped_column(Integer)
+    volume_number: Mapped[int | None] = mapped_column(Integer)
     excerpt: Mapped[str] = mapped_column(String(160))
     note: Mapped[str] = mapped_column(String(512), default="")

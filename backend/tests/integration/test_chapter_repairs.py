@@ -102,6 +102,11 @@ def test_suggest_rename_merge_preserves_text_quotes_and_bookmarks(
     assert len(chapters) == 3
     original_quotes = client.get(f"{url}/quotes").json()["data"]["items"]
     hash_before = client.get(url).json()["data"]["active_version"]["canonical_sha256"]
+    assert client.put(f"{url}/reading-progress", json={
+        "book_version_id": imported["book_version_id"],
+        "read_position_cp": chapters[1]["start_cp"],
+        "read_position_chapter_id": chapters[1]["id"],
+    }).status_code == 200
     mark = client.post(
         f"{url}/bookmarks",
         json={
@@ -129,7 +134,10 @@ def test_suggest_rename_merge_preserves_text_quotes_and_bookmarks(
     assert response.status_code == 200, response.text
     merged = response.json()["data"]
     assert len(merged) == 2 and merged[0]["end_cp"] == chapters[1]["end_cp"]
-    assert client.get(url).json()["data"]["active_version"]["canonical_sha256"] == hash_before
+    detail = client.get(url).json()["data"]
+    assert detail["active_version"]["canonical_sha256"] == hash_before
+    assert detail["read_position_chapter_id"] == chapters[0]["id"]
+    assert detail["read_position_cp"] == chapters[1]["start_cp"]
     content = client.get(f"{url}/content", params={"chapter_id": merged[0]["id"]}).json()["data"][
         "nodes"
     ]

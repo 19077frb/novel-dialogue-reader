@@ -38,6 +38,7 @@ class ContentNodeType(StrEnum):
 class BookFormat(StrEnum):
     TXT = "TXT"
     EPUB = "EPUB"
+    SET = "SET"
 
 
 class ImportStatus(StrEnum):

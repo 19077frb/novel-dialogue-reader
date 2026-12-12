@@ -148,7 +148,7 @@ export default function PreviewPage() {
     queryFn: ({ signal }) => fetchProfiles(signal),
   })
   const filterReasonFor = (filter = settings) => range.chapterId
-    ? chapterFilterReason(chapters.data?.find(chapter => chapter.id === range.chapterId)?.title, filter)
+    ? chapterFilterReason(chapters.data?.find(chapter => chapter.id === range.chapterId), filter)
     : filter.chapterFilterEnabled && filter.chapterFilterTerms.some(term => term.trim())
       ? '已启用章节过滤名单，请先选择一个章节再处理。' : null
   const filterReason = filterReasonFor()

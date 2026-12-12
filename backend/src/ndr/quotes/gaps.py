@@ -10,6 +10,7 @@ Gap 以**相邻的外层候选对白**为锚，包含中间叙述：
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 
 from ..domain.enums import GapDecision
@@ -37,6 +38,7 @@ def build_gaps(
     *,
     book_version_id: str,
     scanner_version: str,
+    volume_starts: tuple[int, ...] = (),
 ) -> tuple[ScannedGap, ...]:
     """在相邻外层候选之间构造 Gap（中间必须有实际叙述文本）。"""
 
@@ -48,6 +50,10 @@ def build_gaps(
         start_cp = left.end_cp
         end_cp = right.start_cp
         if end_cp <= start_cp:
+            continue
+        if volume_starts and (
+            bisect_right(volume_starts, start_cp) != bisect_right(volume_starts, end_cp)
+        ):
             continue
         narration = canonical_text[start_cp:end_cp]
         if not narration.strip():

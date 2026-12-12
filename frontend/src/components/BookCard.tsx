@@ -67,7 +67,7 @@ export function BookCard({ book, onDelete, deleting = false }: {
         <div className="ndr-book-heading">
           <h3>{book.title}</h3>
           <div className="ndr-book-badges">
-            <Badge className={`ndr-badge ndr-badge-${book.format.toLowerCase()}`}>{book.format}</Badge>
+            <Badge className={`ndr-badge ndr-badge-${book.format.toLowerCase()}`}>{book.format === 'SET' ? '合卷' : book.format}</Badge>
             <Badge>{statusLabel(book)}</Badge>
           </div>
         </div>

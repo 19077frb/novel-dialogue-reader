@@ -44,6 +44,7 @@ from ndr.storage.models import (
     Annotation,
     Book,
     BookCharacter,
+    Bookmark,
     BookVersion,
     Chapter,
     Job,
@@ -67,20 +68,72 @@ def test_empty_database_migrates_to_head(tmp_settings: Settings) -> None:
         engine.dispose()
 
 
+def _insert_legacy_book(session, *, title, length, book_format=BookFormat.TXT, **version_fields):
+    # ORM inserts include newer columns that don't exist in these historical schemas.
+    book_id, version_id = str(uuid4()), str(uuid4())
+    session.execute(Book.__table__.insert().values(
+        id=book_id, title=title, format=book_format, source_sha256="a" * 64,
+        import_status=ImportStatus.COMPLETED, read_position_cp=0,
+    ))
+    session.execute(BookVersion.__table__.insert().values(
+        id=version_id, book_id=book_id, encoding="utf-8", parser_version="test",
+        normalization_version="test", canonical_sha256="b" * 64, canonical_length_cp=length,
+        warnings_json='["original"]', **version_fields,
+    ))
+    return book_id, version_id
+
+
+def test_reading_chapter_migration_keeps_legacy_progress_and_indexes(tmp_settings):
+    run_migrations(tmp_settings, revision="0026")
+    engine = create_db_engine(tmp_settings)
+    try:
+        with transaction(create_session_factory(engine)) as session:
+            book_id, version_id = _insert_legacy_book(session, title="旧进度", length=22)
+            session.execute(text(
+                "UPDATE books SET read_position_cp=13, read_position_version_id=:version"
+            ), {"version": version_id})
+            chapter_id = str(uuid4())
+            session.add(Chapter(id=chapter_id, book_version_id=version_id, ordinal=0, title="章名",
+                                start_cp=0, end_cp=22))
+            session.flush()
+            session.execute(Bookmark.__table__.insert().values(
+                book_id=book_id, book_version_id=version_id, chapter_id=chapter_id,
+                position_cp=13, excerpt="选段", note="旧书签",
+            ))
+        indexes = inspect(engine).get_indexes("books")
+        run_migrations(tmp_settings)
+        assert inspect(engine).get_indexes("books") == indexes
+        with engine.begin() as connection:
+            assert connection.execute(text(
+                "SELECT id, read_position_cp, read_position_version_id, read_position_chapter_id"
+                " FROM books"
+            )).one() == (book_id, 13, version_id, None)
+            assert connection.execute(text(
+                "SELECT volume_number, note FROM bookmarks"
+            )).one() == (None, "旧书签")
+        command.downgrade(build_alembic_config(tmp_settings), "0026")
+        assert "read_position_chapter_id" not in {
+            column["name"] for column in inspect(engine).get_columns("books")
+        }
+        with engine.connect() as connection:
+            assert "volume_number" not in {c["name"] for c in inspect(engine).get_columns("bookmarks")}
+            assert connection.execute(text("SELECT note FROM bookmarks")).scalar() == "旧书签"
+            assert connection.execute(text(
+                "SELECT id, read_position_cp, read_position_version_id FROM books"
+            )).one() == (book_id, 13, version_id)
+    finally:
+        engine.dispose()
+
+
 def test_cover_migration_preserves_existing_version_and_adds_no_index(tmp_settings):
     run_migrations(tmp_settings, revision="0025")
     engine = create_db_engine(tmp_settings)
     factory = create_session_factory(engine)
     try:
         with transaction(factory) as session:
-            book = Book(title="封面迁移", format=BookFormat.EPUB, source_sha256="a" * 64)
-            session.add(book)
-            session.flush()
-            session.execute(BookVersion.__table__.insert().values(
-                id="cover-old", book_id=book.id, encoding="xml", parser_version="epub-8",
-                normalization_version="test", canonical_sha256="b" * 64,
-                canonical_length_cp=100, toc_json="[]", warnings_json='["original"]',
-            ))
+            _, version_id = _insert_legacy_book(
+                session, title="封面迁移", length=100, book_format=BookFormat.EPUB, toc_json="[]",
+            )
         indexes = inspect(engine).get_indexes("book_versions")
         run_migrations(tmp_settings)
         run_migrations(tmp_settings)
@@ -90,11 +143,11 @@ def test_cover_migration_preserves_existing_version_and_adds_no_index(tmp_settin
         with engine.begin() as connection:
             assert connection.execute(text(
                 "SELECT canonical_sha256, warnings_json, toc_json, cover_resource_id"
-                " FROM book_versions WHERE id='cover-old'"
-            )).one() == ("b" * 64, '["original"]', "[]", None)
+                " FROM book_versions WHERE id=:id"
+            ), {"id": version_id}).one() == ("b" * 64, '["original"]', "[]", None)
             connection.execute(text(
-                "UPDATE book_versions SET cover_resource_id='r0002' WHERE id='cover-old'"
-            ))
+                "UPDATE book_versions SET cover_resource_id='r0002' WHERE id=:id"
+            ), {"id": version_id})
         command.downgrade(build_alembic_config(tmp_settings), "0025")
         assert "cover_resource_id" not in {
             column["name"] for column in inspect(engine).get_columns("book_versions")
@@ -102,11 +155,11 @@ def test_cover_migration_preserves_existing_version_and_adds_no_index(tmp_settin
         with engine.connect() as connection:
             assert connection.execute(text(
                 "SELECT canonical_sha256, warnings_json, toc_json"
-                " FROM book_versions WHERE id='cover-old'"
-            )).one() == ("b" * 64, '["original"]', "[]")
+                " FROM book_versions WHERE id=:id"
+            ), {"id": version_id}).one() == ("b" * 64, '["original"]', "[]")
         run_migrations(tmp_settings)
         with factory() as session:
-            assert session.get(BookVersion, "cover-old").cover_resource_id is None
+            assert session.get(BookVersion, version_id).cover_resource_id is None
     finally:
         engine.dispose()
 
@@ -147,27 +200,16 @@ def test_identity_facts_migration_keeps_old_metadata_without_guessing_reveal_tim
     factory = create_session_factory(engine)
     try:
         with transaction(factory) as session:
-            book = Book(title="事实迁移", format=BookFormat.TXT, source_sha256="a" * 64)
-            session.add(book)
-            session.flush()
-            version = BookVersion(book_id=book.id, encoding="utf-8", parser_version="test",
-                normalization_version="test", canonical_sha256="b" * 64, canonical_length_cp=100)
-            # Historical schemas do not contain newer optional ORM columns.
-            version.id = str(uuid4())
-            session.execute(BookVersion.__table__.insert().values(
-                id=version.id, book_id=version.book_id, encoding=version.encoding,
-                parser_version=version.parser_version,
-                normalization_version=version.normalization_version,
-                canonical_sha256=version.canonical_sha256,
-                canonical_length_cp=version.canonical_length_cp,
-            ))
+            _, version_id = _insert_legacy_book(
+                session, title="事实迁移", length=100
+            )
             session.execute(text(
                 "INSERT INTO book_characters (id, book_version_id, canonical_name, aliases_json,"
                 " description, source, user_confirmed, name_locked, confirmation_source,"
                 " presentation_history_json, created_at, updated_at, version)"
                 " VALUES ('old-facts', :version, '旧姓名', '[\"旧别名\"]', '旧说明', 'MODEL',"
                 " 0, 0, 'model', '[]', :now, :now, 7)"
-            ), {"version": version.id, "now": utcnow()})
+            ), {"version": version_id, "now": utcnow()})
         indexes = inspect(engine).get_indexes("book_characters")
         run_migrations(tmp_settings)
         run_migrations(tmp_settings)
@@ -193,22 +235,9 @@ def test_confirmation_origin_migration_does_not_guess_old_human_confirmation(tmp
     run_migrations(tmp_settings, revision="0016")
     with session_scope(tmp_settings) as factory:
         with transaction(factory) as session:
-            book = Book(title="迁移测试", format=BookFormat.TXT, source_sha256="a" * 64)
-            session.add(book)
-            session.flush()
-            version = BookVersion(
-                book_id=book.id, encoding="utf-8", parser_version="test",
-                normalization_version="test", canonical_sha256="b" * 64, canonical_length_cp=0,
+            _, version_id = _insert_legacy_book(
+                session, title="迁移测试", length=0
             )
-            # Historical schemas do not contain newer optional ORM columns.
-            version.id = str(uuid4())
-            session.execute(BookVersion.__table__.insert().values(
-                id=version.id, book_id=version.book_id, encoding=version.encoding,
-                parser_version=version.parser_version,
-                normalization_version=version.normalization_version,
-                canonical_sha256=version.canonical_sha256,
-                canonical_length_cp=version.canonical_length_cp,
-            ))
             for key, confirmed, locked, temp_key in [
                 ("legacy", True, False, None), ("manual", True, True, None),
                 ("model", False, False, None),
@@ -219,7 +248,7 @@ def test_confirmation_origin_migration_does_not_guess_old_human_confirmation(tmp
                     " source, user_confirmed, name_locked, temp_key, created_at, updated_at, version)"
                     " VALUES (:id, :version_id, :name, '[]', 'USER', :confirmed, :locked,"
                     " :temp_key, :now, :now, 1)"
-                ), {"id": key, "version_id": version.id, "name": key, "confirmed": confirmed,
+                ), {"id": key, "version_id": version_id, "name": key, "confirmed": confirmed,
                     "locked": locked, "temp_key": temp_key, "now": utcnow()})
         run_migrations(tmp_settings)
         with transaction(factory) as session:
@@ -335,37 +364,15 @@ def test_processing_state_is_backfilled_once_when_upgrading_from_0009(
     run_migrations(tmp_settings, revision="0009")
     with session_scope(tmp_settings) as factory:
         with transaction(factory) as session:
-            book = Book(
-                title="旧任务",
-                format=BookFormat.TXT,
-                source_sha256="d" * 64,
-                import_status=ImportStatus.COMPLETED,
+            book_id, version_id = _insert_legacy_book(
+                session, title="旧任务", length=10
             )
-            session.add(book)
-            session.flush()
-            version = BookVersion(
-                book_id=book.id,
-                encoding="utf-8",
-                parser_version="txt-1",
-                normalization_version="canonical-lf-1",
-                canonical_sha256="e" * 64,
-                canonical_length_cp=10,
-            )
-            # Historical schemas do not contain newer optional ORM columns.
-            version.id = str(uuid4())
-            session.execute(BookVersion.__table__.insert().values(
-                id=version.id, book_id=version.book_id, encoding=version.encoding,
-                parser_version=version.parser_version,
-                normalization_version=version.normalization_version,
-                canonical_sha256=version.canonical_sha256,
-                canonical_length_cp=version.canonical_length_cp,
-            ))
             # Insert with the historical shape: today's ORM also contains
             # columns that correctly do not exist before the later migration.
             chapter_id = str(uuid4())
             session.execute(Chapter.__table__.insert().values(
                 id=chapter_id,
-                book_version_id=version.id,
+                book_version_id=version_id,
                 ordinal=0,
                 title="第一章",
                 start_cp=0,
@@ -375,8 +382,8 @@ def test_processing_state_is_backfilled_once_when_upgrading_from_0009(
             session.add(Job(
                 kind=JobKind.INFERENCE,
                 purpose=JobPurpose.PROCESS,
-                book_id=book.id,
-                book_version_id=version.id,
+                book_id=book_id,
+                book_version_id=version_id,
                 range_json=f'{{"chapter_id":"{chapter_id}","selected_window_ids":null}}',
                 state=JobState.COMPLETED,
                 budget_json="{}",

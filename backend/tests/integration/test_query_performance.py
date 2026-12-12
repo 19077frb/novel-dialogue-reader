@@ -192,9 +192,9 @@ def test_index_upgrade_preserves_existing_rows(tmp_settings: Settings) -> None:
     engine = create_db_engine(tmp_settings)
     try:
         with Session(engine) as session:
-            session.add(
-                Book(id="preserved", title="keep", format=BookFormat.TXT, source_sha256="a" * 64)
-            )
+            session.execute(Book.__table__.insert().values(
+                id="preserved", title="keep", format=BookFormat.TXT, source_sha256="a" * 64,
+            ))
             session.commit()
         run_migrations(tmp_settings)
         with Session(engine) as session:

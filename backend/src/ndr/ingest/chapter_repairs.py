@@ -23,6 +23,7 @@ from ..storage.models import (
     TextMapping,
 )
 from .query import get_book_or_404
+from .toc import volume_roots
 
 
 def suspicious_heading(title: str) -> bool:
@@ -71,7 +72,7 @@ def suggestions(session: Session, book_id: str) -> list[ChapterRepairSuggestion]
 
 def apply_repairs(
     session: Session, book_id: str, payload: ChapterRepairsIn, *, acquire_lock: bool = True
-) -> None:
+) -> BookVersion:
     if acquire_lock:
         session.execute(text("BEGIN IMMEDIATE"))
     book = get_book_or_404(session, book_id)
@@ -123,6 +124,7 @@ def apply_repairs(
 
     previous: Chapter | None = None
     version = session.get(BookVersion, payload.book_version_id)
+    starts = {root["chapter_id"] for root in volume_roots(version)}
     toc = json.loads(version.toc_json) if version.toc_json is not None else None
 
     def rename_target(chapter_id: str, title: str) -> None:
@@ -140,6 +142,8 @@ def apply_repairs(
         if item and item.merge_previous:
             if previous is None:
                 raise ApiError.validation("第一章不能并入上一章")
+            if chapter.id in starts:
+                raise ApiError.validation("不能跨卷合并章节")
             chapter_ids = [previous.id, chapter.id]
             has_annotations = session.scalar(
                 select(Annotation.id)
@@ -205,6 +209,8 @@ def apply_repairs(
                 .where(Bookmark.chapter_id == chapter.id)
                 .values(chapter_id=previous.id)
             )
+            if book.read_position_chapter_id == chapter.id:
+                book.read_position_chapter_id = previous.id
             previous.end_cp = chapter.end_cp
             previous.title = item.title.strip()
             rename_target(previous.id, previous.title)
@@ -221,3 +227,4 @@ def apply_repairs(
     if toc is not None:
         version.toc_json = json.dumps(toc, ensure_ascii=False)
     book.version += 1
+    return version

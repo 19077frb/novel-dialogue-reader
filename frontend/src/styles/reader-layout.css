@@ -39,6 +39,17 @@
 .ndr-bookmark-card .ndr-form-actions > :is(a, button),
 .ndr-bookmark-refresh { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .ndr-bookmark-card .ndr-form-actions { flex-wrap: wrap; }
+.ndr-bookmark-volume { display: inline-block; margin-bottom: 6px; font-size: .85rem; font-weight: 650; color: var(--ndr-accent); }
+.ndr-button.ndr-volume-bookmark {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; padding: 10px 12px;
+  gap: 4px; text-align: start; overflow-wrap: anywhere; line-height: 1.45;
+}
+.ndr-volume-bookmark .ndr-bookmark-volume { margin: 0; }
+.ndr-volume-bookmark > :last-child { grid-column: 1 / -1; }
+.ndr-reader-sidebar:has(.ndr-volume-bookmark) .ndr-bookmark-list { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.ndr-reader-sidebar:has(.ndr-volume-bookmark) :is(.ndr-collapsible-heading, .ndr-bookmark-list) { margin-block: 6px; }
+.ndr-reader-sidebar:has(.ndr-volume-bookmark) .ndr-bookmark-refresh { margin: 0 8px 8px 0; }
+.ndr-reader-sidebar:has(.ndr-volume-bookmark) .ndr-sidebar-tabs { margin-bottom: 8px; }
 @media (max-width: 900px) {
   .ndr-reader-panels { flex-direction: column !important; gap: 16px; }
   .ndr-reader-navigation-panel,

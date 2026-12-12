@@ -22,6 +22,7 @@ class BookCharacterOut(ApiModel):
 
 
 class CharacterDirectoryOut(BookCharacterOut):
+    first_volume: str | None = None
     color_index: int | None = Field(default=None, ge=0)
     preferred_color_index: int | None = Field(default=None, ge=0)
     kind: str = "book"

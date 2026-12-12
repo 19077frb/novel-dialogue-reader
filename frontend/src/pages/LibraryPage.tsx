@@ -7,20 +7,14 @@ import { ApiError } from '../api/client'
 import type { BookOut } from '../api/types'
 import { SortableBookShelf } from '../components/SortableBookShelf'
 import { Button } from '../components/ui/button'
-import { BookOpen, Library, Upload } from 'lucide-react'
-import { ImportDropzone } from '../components/ImportDropzone'
+import { BookOpen, Library, LibraryBig, Upload } from 'lucide-react'
+import { ImportDropzone, ENCODING_OPTIONS } from '../components/ImportDropzone'
+import { VolumeMergeDialog } from '../components/VolumeMergeDialog'
 import { JobPanel } from '../components/JobPanel'
 import { ListPagination, useListPagination } from '../components/ListPagination'
 import { clearBatchProgress, isBatchRunning } from '../components/BatchProcessor'
 import { OperationTimer, useOperationClock } from '../components/OperationTimer'
 import { ReadErrorNotice } from '../components/ReadErrorNotice'
-
-const ENCODING_OPTIONS = [
-  { value: '', label: '自动检测（推荐）' },
-  { value: 'utf-8', label: 'UTF-8' },
-  { value: 'gb18030', label: 'GB18030 / GBK' },
-  { value: 'big5', label: 'Big5' },
-]
 
 interface EncodingCandidate {
   encoding: string
@@ -42,6 +36,7 @@ export default function LibraryPage() {
   const [encoding, setEncoding] = useState('')
   const [title, setTitle] = useState('')
   const [file, setFile] = useState<File | null>(null)
+  const [mergeFiles, setMergeFiles] = useState<File[] | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null)
 
@@ -128,9 +123,15 @@ export default function LibraryPage() {
             导入书籍，继续上次阅读。
           </p>
         </div>
-        {loaded > 0 && <a className="ndr-button ndr-jump-to-import" href="#import-book">
-          <Upload size={16} aria-hidden="true" />导入书籍
-        </a>}
+        <div className="ndr-library-actions">
+          <button type="button" onClick={() => setMergeFiles([])} disabled={importing || Boolean(deletingId)}
+            title={pendingHint ?? (deletingId ? '请等待书籍删除完成。' : '选择书架上的书或本地文件，合为一本新书。')}>
+            <LibraryBig size={16} aria-hidden="true" />合并分卷
+          </button>
+          {loaded > 0 && <a className="ndr-button ndr-jump-to-import" href="#import-book">
+            <Upload size={16} aria-hidden="true" />导入书籍
+          </a>}
+        </div>
       </header>
       <div className="ndr-library-layout">
       <section className="card ndr-library-books" aria-label="全部书籍">
@@ -160,7 +161,8 @@ export default function LibraryPage() {
       </section>
       <section className="card ndr-library-import" id="import-book" tabIndex={-1} aria-labelledby="import-heading">
         <h2 id="import-heading"><Upload size={18} aria-hidden="true" /> 导入书籍</h2>
-        <ImportDropzone onFile={selected => { importMutation.reset(); setFile(selected) }} disabled={importing} />
+        <ImportDropzone onFile={selected => { importMutation.reset(); setFile(selected) }}
+          onVolumes={setMergeFiles} disabled={importing} />
         {file && <p className="ndr-import-selected" role="status">已选择：<strong>{file.name}</strong></p>}
 
         <div className="ndr-import-controls">
@@ -284,6 +286,11 @@ export default function LibraryPage() {
       </section>
 
       </div>
+      {mergeFiles && <VolumeMergeDialog files={mergeFiles} books={pages.flatMap(page => page.items)}
+        loading={books.isFetching} hasMore={books.hasNextPage}
+        shelfError={books.isError && !books.isFetchNextPageError && <ReadErrorNotice label="书架读取失败" query={books} />}
+        loadMore={() => books.fetchNextPage({ throwOnError: true })}
+        onClose={() => setMergeFiles(null)} />}
     </div>
   )
 }

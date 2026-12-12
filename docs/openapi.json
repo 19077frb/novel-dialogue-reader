@@ -206,6 +206,88 @@
         }
       }
     },
+    "/api/books/merge": {
+      "post": {
+        "tags": [
+          "books"
+        ],
+        "summary": "按顺序合并书架分卷",
+        "operationId": "merge_books_route_api_books_merge_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeBooksIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataEnvelope_MergeResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/books/merge-files": {
+      "post": {
+        "tags": [
+          "books"
+        ],
+        "summary": "按顺序合并多份 TXT 或 EPUB 文件",
+        "operationId": "merge_files_route_api_books_merge_files_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_merge_files_route_api_books_merge_files_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataEnvelope_MergeResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/books/import": {
       "post": {
         "tags": [
@@ -4676,6 +4758,64 @@
         ],
         "title": "Body_import_book_api_books_import_post"
       },
+      "Body_merge_files_route_api_books_merge_files_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "minItems": 2,
+            "title": "Files"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          },
+          "titles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Titles",
+            "description": "按文件顺序提供各卷标题"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encoding",
+            "description": "TXT 编码，留空逐文件检测"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files",
+          "title",
+          "request_id"
+        ],
+        "title": "Body_merge_files_route_api_books_merge_files_post"
+      },
       "BookCharacterOut": {
         "properties": {
           "character_id": {
@@ -4733,7 +4873,8 @@
         "type": "string",
         "enum": [
           "TXT",
-          "EPUB"
+          "EPUB",
+          "SET"
         ],
         "title": "BookFormat"
       },
@@ -4772,6 +4913,17 @@
               }
             ],
             "title": "Read Position Version Id"
+          },
+          "read_position_chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Position Chapter Id"
           },
           "last_read_chapter_title": {
             "anyOf": [
@@ -4975,6 +5127,18 @@
             "type": "integer",
             "title": "Position Cp"
           },
+          "volume_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Number"
+          },
           "excerpt": {
             "type": "string",
             "title": "Excerpt"
@@ -5116,6 +5280,18 @@
               }
             ],
             "title": "Title"
+          },
+          "filter_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filter Title",
+            "description": "合卷去除附加卷名的章节过滤用标题"
           },
           "start_cp": {
             "type": "integer",
@@ -5657,6 +5833,17 @@
             ],
             "title": "Confirmation Source",
             "default": "model"
+          },
+          "first_volume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Volume"
           },
           "color_index": {
             "anyOf": [
@@ -7002,6 +7189,25 @@
           "request_id"
         ],
         "title": "DataEnvelope[LocateOut]"
+      },
+      "DataEnvelope_MergeResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MergeResult"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id",
+            "description": "本次请求的追踪 ID，与响应头 X-Request-ID 一致。"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "DataEnvelope[MergeResult]"
       },
       "DataEnvelope_ModelProfileOut_": {
         "properties": {
@@ -9105,6 +9311,103 @@
         ],
         "title": "LocateSpanOut"
       },
+      "MergeBooksIn": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "volumes": {
+            "items": {
+              "$ref": "#/components/schemas/VolumeIn"
+            },
+            "type": "array",
+            "minItems": 2,
+            "title": "Volumes"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "volumes",
+          "request_id"
+        ],
+        "title": "MergeBooksIn"
+      },
+      "MergeResult": {
+        "properties": {
+          "book_id": {
+            "type": "string",
+            "title": "Book Id"
+          },
+          "book_version_id": {
+            "type": "string",
+            "title": "Book Version Id"
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "volume_count": {
+            "type": "integer",
+            "title": "Volume Count"
+          },
+          "chapter_count": {
+            "type": "integer",
+            "title": "Chapter Count",
+            "default": 0
+          },
+          "character_count": {
+            "type": "integer",
+            "title": "Character Count",
+            "default": 0
+          },
+          "annotation_count": {
+            "type": "integer",
+            "title": "Annotation Count",
+            "default": 0
+          },
+          "reading_positions": {
+            "type": "integer",
+            "title": "Reading Positions",
+            "default": 0
+          },
+          "copied_bookmarks": {
+            "type": "integer",
+            "title": "Copied Bookmarks",
+            "default": 0
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "book_id",
+          "book_version_id",
+          "job_id",
+          "volume_count"
+        ],
+        "title": "MergeResult"
+      },
       "ModelProfileCreate": {
         "properties": {
           "name": {
@@ -9920,6 +10223,17 @@
             "minimum": 0.0,
             "title": "Read Position Cp"
           },
+          "read_position_chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Position Chapter Id"
+          },
           "reading_mode": {
             "$ref": "#/components/schemas/ReadingMode",
             "default": "initial"
@@ -9959,6 +10273,17 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Read Position Cp"
+          },
+          "read_position_chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Position Chapter Id"
           },
           "reading_mode": {
             "$ref": "#/components/schemas/ReadingMode"
@@ -11438,6 +11763,33 @@
           "reread"
         ],
         "title": "VisibilityPolicy"
+      },
+      "VolumeIn": {
+        "properties": {
+          "book_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Book Id"
+          },
+          "book_version_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Book Version Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 512,
+            "title": "Title",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "book_id",
+          "book_version_id"
+        ],
+        "title": "VolumeIn"
       },
       "DataEnvelope": {
         "additionalProperties": false,

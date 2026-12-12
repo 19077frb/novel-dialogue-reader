@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from urllib.parse import quote
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy import func, select
@@ -30,6 +31,8 @@ from ..domain.documents import (
     ChapterRepairSuggestion,
     ContentResponse,
     ImportResult,
+    MergeBooksIn,
+    MergeResult,
     ReadingProgressIn,
     ReadingProgressOut,
 )
@@ -47,11 +50,13 @@ from ..ingest.query import (
     get_book_or_404,
     list_books,
     list_chapters,
-    reading_chapter_titles,
+    reading_chapter_title,
 )
 from ..ingest.resources import get_resource_or_404, read_resource_bytes
 from ..ingest.service import persist_parsed, record_failed_import
+from ..ingest.toc import set_filter_titles
 from ..ingest.txt import parse_txt
+from ..ingest.volumes import merge_books, merge_files
 from ..storage.chapter_status import complete_chapter_automatically
 from ..storage.models import Annotation, BookVersion, Chapter, Job, Quote
 from ..storage.transactions import apply_versioned_update, transaction
@@ -92,19 +97,7 @@ def _epub_limits(settings: Settings) -> EpubLimits:
     )
 
 
-@router.post(
-    "/import",
-    status_code=202,
-    response_model=DataEnvelope[ImportResult],
-    summary="导入 TXT/EPUB（202 + IMPORT 任务）",
-)
-def import_book(
-    request: Request,
-    file: UploadFile = File(..., description="TXT 或 EPUB 文件"),
-    encoding: str | None = Form(default=None, description="显式编码；留空自动检测（仅 TXT）"),
-    title: str | None = Form(default=None, description="书名；留空用文件内元数据或文件名"),
-) -> DataEnvelope[ImportResult]:
-    settings: Settings = request.app.state.settings
+def _read_upload(file: UploadFile, settings: Settings) -> tuple[str, bytes]:
     filename = file.filename or f"upload{TXT_SUFFIX}"
     suffix = Path(filename).suffix.lower()
     if suffix not in SUPPORTED_SUFFIXES:
@@ -127,16 +120,71 @@ def import_book(
             details={"size_bytes": len(raw), "max_bytes": max_bytes},
             status_code=413,
         )
+    return filename, raw
 
+
+def _parse_upload(filename, raw, settings, encoding, title=None):
+    if Path(filename).suffix.lower() == EPUB_SUFFIX:
+        parsed = parse_epub(raw, title=title, limits=_epub_limits(settings))
+        return parsed, parse_annotations_manifest(raw)
+    return parse_txt(raw, encoding=encoding, title=title), None
+
+
+@router.post("/merge", response_model=DataEnvelope[MergeResult], summary="按顺序合并书架分卷")
+def merge_books_route(request: Request, payload: MergeBooksIn) -> DataEnvelope[MergeResult]:
+    state = request.app.state
+    result = merge_books(state.session_factory, state.settings, payload)
+    return DataEnvelope(data=result, request_id=current_request_id(request))
+
+
+@router.post("/merge-files", response_model=DataEnvelope[MergeResult],
+             summary="按顺序合并多份 TXT 或 EPUB 文件")
+def merge_files_route(
+    request: Request,
+    files: list[UploadFile] = File(..., min_length=2),
+    title: str = Form(..., min_length=1, max_length=512),
+    request_id: UUID = Form(...),
+    titles: list[str] | None = Form(default=None, description="按文件顺序提供各卷标题"),
+    encoding: str | None = Form(default=None, description="TXT 编码，留空逐文件检测"),
+) -> DataEnvelope[MergeResult]:
+    if titles and (len(titles) != len(files) or any(len(label) > 512 for label in titles)):
+        raise ApiError.validation("请为每个文件提供一个卷名，每个卷名最多 512 字")
+    state = request.app.state
+
+    def uploads():
+        for i, file in enumerate(files):
+            try:
+                filename, raw = _read_upload(file, state.settings)
+                parsed, manifest = _parse_upload(filename, raw, state.settings, encoding)
+            except (ApiError, DecodeFailure, EpubError) as exc:
+                error = exc if isinstance(exc, ApiError) else ApiError.validation(str(exc))
+                raise ApiError(error.code, f"第 {i + 1} 卷（{file.filename}）：{error.message}",
+                               status_code=error.status_code, details={"volume": i + 1}) from exc
+            yield filename, titles[i] if titles else "", raw, parsed, manifest
+
+    result = merge_files(state.session_factory, state.settings, title=title,
+                         request_id=request_id, uploads=uploads())
+    return DataEnvelope(data=result, request_id=current_request_id(request))
+
+
+@router.post(
+    "/import",
+    status_code=202,
+    response_model=DataEnvelope[ImportResult],
+    summary="导入 TXT/EPUB（202 + IMPORT 任务）",
+)
+def import_book(
+    request: Request,
+    file: UploadFile = File(..., description="TXT 或 EPUB 文件"),
+    encoding: str | None = Form(default=None, description="显式编码；留空自动检测（仅 TXT）"),
+    title: str | None = Form(default=None, description="书名；留空用文件内元数据或文件名"),
+) -> DataEnvelope[ImportResult]:
+    settings: Settings = request.app.state.settings
+    filename, raw = _read_upload(file, settings)
     factory = request.app.state.session_factory
     try:
         # 解码、ZIP/XML/JSON 解析不占共享写队列；去重与写入仍在同一事务内。
-        if suffix == EPUB_SUFFIX:
-            parsed = parse_epub(raw, title=title, limits=_epub_limits(settings))
-            annotations_manifest = parse_annotations_manifest(raw)
-        else:
-            parsed = parse_txt(raw, encoding=encoding, title=title)
-            annotations_manifest = None
+        parsed, annotations_manifest = _parse_upload(filename, raw, settings, encoding, title)
         with transaction(factory) as session:
             outcome = persist_parsed(
                 session,
@@ -240,7 +288,7 @@ def get_book_route(
         data=book_out(
             book,
             active_version(session, book),
-            reading_chapter_titles(session, [book]).get(book.id),
+            reading_chapter_title(session, book),
         ),
         request_id=current_request_id(request),
     )
@@ -258,7 +306,7 @@ def list_chapters_route(
 ) -> DataEnvelope[list[ChapterOut]]:
     _, version = active_book_version_or_409(session, book_id)
     return DataEnvelope(
-        data=list_chapters(session, version.id),
+        data=list_chapters(session, version),
         request_id=current_request_id(request),
     )
 
@@ -301,9 +349,9 @@ def chapter_repair_route(
     payload: ChapterRepairsIn,
 ) -> DataEnvelope[list[ChapterOut]]:
     with transaction(request.app.state.session_factory) as session:
-        apply_repairs(session, book_id, payload)
+        version = apply_repairs(session, book_id, payload)
         session.flush()
-        result = list_chapters(session, payload.book_version_id)
+        result = list_chapters(session, version)
     return DataEnvelope(data=result, request_id=current_request_id(request))
 
 
@@ -332,6 +380,7 @@ def set_chapter_processing_status_route(
             dialogue_processed=chapter.dialogue_processed,
             processing_status_override=chapter.processing_status_override,
         )
+        set_filter_titles(version, [result])
     return DataEnvelope(data=result, request_id=current_request_id(request))
 
 
@@ -497,6 +546,13 @@ def save_reading_progress_route(
                 read_position_cp=payload.read_position_cp,
                 canonical_length_cp=version.canonical_length_cp,
             )
+        if payload.read_position_chapter_id is not None:
+            chapter = session.get(Chapter, payload.read_position_chapter_id)
+            cp = payload.read_position_cp
+            # 章尾可以有起止位置都等于 end_cp 的图片。
+            if (chapter is None or chapter.book_version_id != version.id
+                    or not chapter.start_cp <= cp <= chapter.end_cp):
+                raise ApiError.validation("阅读位置与所选章节不匹配，请刷新目录后重试")
         new_version = apply_versioned_update(
             session,
             book,
@@ -504,6 +560,7 @@ def save_reading_progress_route(
             changes={
                 "read_position_cp": payload.read_position_cp,
                 "read_position_version_id": version.id,
+                "read_position_chapter_id": payload.read_position_chapter_id,
                 "reading_mode": payload.reading_mode,
             },
         )
@@ -511,6 +568,7 @@ def save_reading_progress_route(
             book_id=book.id,
             book_version_id=version.id,
             read_position_cp=book.read_position_cp,
+            read_position_chapter_id=book.read_position_chapter_id,
             reading_mode=book.reading_mode,
             version=new_version,
         )

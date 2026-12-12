@@ -1,12 +1,31 @@
 import { expect, test } from '@playwright/test'
 
-import { openBook, submitImport } from './books'
+import { importFile, openBook, submitImport } from './books'
 
 /**
  * 不填写任何 API 配置，也能导入 TXT/EPUB、阅读原文并看到候选引语覆盖。
  * 使用真实后端（隔离数据目录 + 自动迁移）与真实浏览器；不涉及任何模型调用。
  */
 test.describe('导入与阅读', () => {
+  // illustrated_front_matter with the original SVG from original-cover.epub.
+  test('封面和插页与正文同在开头，首次显示封面，刷新恢复选中的插页', async ({ page }) => {
+    await importFile(page, 'illustrated.epub', 'EPUB')
+    await openBook(page, '沿海列车 · 第一卷')
+    const reader = page.getByTestId('document-renderer')
+    await expect(reader.getByRole('img', { name: '封面' })).toBeVisible()
+    const saved = page.waitForResponse(response =>
+      response.url().endsWith('/reading-progress') && response.request().method() === 'PUT' && response.ok())
+    await page.getByRole('button', { name: '下一章', exact: true }).click()
+    await expect(reader.getByRole('img', { name: '插页' })).toBeVisible()
+    const progress = (await (await saved).json()).data
+    expect(progress.read_position_cp).toBe(0)
+    expect(progress.read_position_chapter_id).toBeTruthy()
+    await page.reload()
+    await expect(reader.getByRole('img', { name: '插页' })).toBeVisible()
+    await page.getByRole('button', { name: '下一章', exact: true }).click()
+    await expect(reader).toContainText('已经到站了')
+  })
+
   test('导入 UTF-8 TXT 并阅读原文、保存阅读位置、显示候选覆盖', async ({ page }) => {
     await submitImport(page, 'sample-utf8.txt')
 

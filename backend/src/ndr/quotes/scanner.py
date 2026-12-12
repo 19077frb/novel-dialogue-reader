@@ -110,6 +110,7 @@ def scan_quotes(
     scanner_version: str = SCANNER_VERSION,
     limits: ScanLimits | None = None,
     auto_close_points: Sequence[AutoClosePoint] = (),
+    volume_starts: frozenset[int] = frozenset(),
 ) -> ScanResult:
     """扫描候选引语；返回候选与警告（不涉及任何说话人判断）。"""
 
@@ -183,7 +184,17 @@ def scan_quotes(
             normalized=virtual,
         ))
 
+    def finish_volume() -> None:
+        for orphan in reversed(stack):
+            warnings.append(ScanWarning(
+                code="unclosed_quote", position_cp=orphan.start_cp, delimiter=orphan.pair.name,
+                detail="文本结束时仍未闭合，已放弃该候选。",
+            ))
+        stack.clear()
+
     for index, char in enumerate(canonical_text):
+        if volume_starts and index in volume_starts:
+            finish_volume()
         for point in virtual_closes.get(index, ()):
             close(CLOSING_TO_PAIR[point.replacement], index, point.opening_cp)
 
@@ -222,15 +233,7 @@ def scan_quotes(
         if closing_pair is not None:
             close(closing_pair, index + 1)
 
-    for orphan in reversed(stack):
-        warnings.append(
-            ScanWarning(
-                code="unclosed_quote",
-                position_cp=orphan.start_cp,
-                delimiter=orphan.pair.name,
-                detail="文本结束时仍未闭合，已放弃该候选。",
-            )
-        )
+    finish_volume()
 
     # 长度与跨段保护：超限的候选不输出（但已经在上面的警告里留痕）。
     kept: list[_RawQuote] = []

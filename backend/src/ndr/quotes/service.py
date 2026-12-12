@@ -27,6 +27,7 @@ from ..domain.quotes import (
     QuoteOut,
     ScanWarningOut,
 )
+from ..ingest.toc import volume_starts
 from ..storage.models import (
     Annotation,
     Chapter,
@@ -86,8 +87,10 @@ def scan_and_store(
     text = canonical_text if canonical_text is not None else canonical_text_of(settings, version)
     if auto_close_points is None:
         auto_close_points = load_active_close_points(session, version.id)
+    starts = volume_starts(version)
     result = scan_quotes(
         text,
+        volume_starts=frozenset(starts),
         book_version_id=version.id,
         scanner_version=scanner_version,
         limits=limits,
@@ -173,6 +176,7 @@ def scan_and_store(
     gaps = build_gaps(
         text,
         scanned_quotes,
+        volume_starts=tuple(sorted(starts)),
         book_version_id=version.id,
         scanner_version=scanner_version,
     )

@@ -10,7 +10,9 @@ import { useGeneralSettings, updateGeneralSettings } from '../settings/preferenc
 import { useProcessingPreferences } from '../processing/preferences'
 import { autoBusy, autoMessage, resetAutomaticProcessing, scheduleAutomaticProcessing, stopAutomaticProcessing } from '../processing/autoProcessing'
 
-export function AutomaticProcessing({ bookId, bookVersionId, chapterId }: { bookId: string; bookVersionId?: string | null; chapterId: string | null }) {
+export function AutomaticProcessing({ bookId, bookVersionId, chapterId, choosingVolume = false }: {
+  bookId: string; bookVersionId?: string | null; chapterId: string | null; choosingVolume?: boolean
+}) {
   const [settings] = useGeneralSettings()
   const [preferences] = useProcessingPreferences()
   const client = useQueryClient()
@@ -19,7 +21,7 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId }: { book
   const progress = useBatchProgress(bookId)
   const profiles = useQuery({ queryKey: profileKeys.profiles(), queryFn: ({ signal }) => fetchProfiles(signal), enabled: settings.autoProcessing })
   useEffect(() => {
-    if (!settings.autoProcessing || !bookVersionId || !chapterId) return
+    if (choosingVolume || !settings.autoProcessing || !bookVersionId || !chapterId) return
     const tick = () => {
       if (profiles.data?.some(profile => profile.id === preferences.profileId)) {
         void scheduleAutomaticProcessing(bookId, bookVersionId, chapterId, settings.lookAheadChapters, preferences,
@@ -30,7 +32,7 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId }: { book
     const initial = window.setTimeout(tick, 700)
     const timer = window.setInterval(tick, 2000)
     return () => { window.clearTimeout(initial); window.clearInterval(timer) }
-  }, [bookId, bookVersionId, chapterId, settings.autoProcessing, settings.lookAheadChapters, preferences, profiles.data, client])
+  }, [bookId, bookVersionId, chapterId, choosingVolume, settings.autoProcessing, settings.lookAheadChapters, preferences, profiles.data, client])
   if (!settings.autoProcessing) return null
   return <section className="card" data-testid="automatic-processing">
     <h3>自动提前处理</h3>
@@ -38,7 +40,7 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId }: { book
     {!preferences.profileId && <p className="hint">请先在通用设置中选择模型。</p>}
     {preferences.profileId && profiles.isSuccess && !profiles.data.some(profile => profile.id === preferences.profileId) && <p className="status-error">所选模型配置已不可用，请到通用设置重新选择。</p>}
     {profiles.isError && <ReadErrorNotice label="模型配置读取失败" query={profiles} />}
-    <p role="status">{message || '等待空闲任务位置…'}</p>
+    <p role="status">{choosingVolume ? '选好书签、章节或开始阅读后再处理。' : message || '等待空闲任务位置…'}</p>
     <OperationTimer startedAt={progress.startedAt} finishedAt={progress.finishedAt}
       completed={progress.tasks.filter(task => task.state === 'completed').length} total={progress.tasks.length} />
     <button className="ndr-danger" onClick={() => { stopAutomaticProcessing(); updateGeneralSettings({ autoProcessing: false }) }}>停止自动处理</button>

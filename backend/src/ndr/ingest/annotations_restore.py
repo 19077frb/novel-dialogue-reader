@@ -185,9 +185,10 @@ def restore_annotations_from_manifest(
 
     session.flush()
     for chapter_id, (start, end) in scene_bounds.items():
-        scene = scenes[chapter_id]
-        scene.start_cp = start
-        scene.end_cp = end
+        # A valid unknown-speaker annotation does not necessarily create a scene.
+        if scene := scenes.get(chapter_id):
+            scene.start_cp = start
+            scene.end_cp = end
     session.flush()
     return {
         "restored": restored,
