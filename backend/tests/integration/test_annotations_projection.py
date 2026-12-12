@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.corrections import create_fake_profile, import_sample
 from ndr.app import create_app
 from ndr.config import Settings
 from ndr.domain.enums import AnnotationStatus, JobState
@@ -35,7 +36,7 @@ def test_pending_review_ranges_include_unannotated_and_nested_quotes(fake_provid
     from ndr.storage.models import ReviewItem
 
     client = fake_provider_client
-    data = _import(client)
+    data = import_sample(client, SAMPLE)
     factory = client.app.state.session_factory
     with transaction(factory) as session:
         quotes = list(session.scalars(select(Quote).where(
@@ -78,28 +79,6 @@ def test_pending_review_ranges_include_unannotated_and_nested_quotes(fake_provid
     ]
 
 
-def _import(client: TestClient) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
-
-
-def _fake_profile(client: TestClient) -> str:
-    return client.post(
-        "/api/model-profiles",
-        json={
-            "name": "投影用测试提供方",
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": "fake-model",
-            "credential_mode": "none",
-        },
-    ).json()["data"]["id"]
-
-
 def _create_and_run(client: TestClient, settings: Settings, book_id: str, profile_id: str) -> str:
     job = client.post(
         "/api/jobs",
@@ -132,7 +111,7 @@ def test_historical_color_requires_matching_visible_identity(
     from ndr.characters.colors import color_projection
 
     client = fake_provider_client
-    data = _import(client)
+    data = import_sample(client, SAMPLE)
     factory = client.app.state.session_factory
     with transaction(factory) as session:
         scene = Scene(book_version_id=data["book_version_id"], start_cp=0, end_cp=len(SAMPLE))
@@ -226,8 +205,8 @@ def test_projection_reports_unknown_without_colors(
 ) -> None:
     """FakeProvider 默认输出 UNKNOWN：投影只给统计，不给颜色/编号。"""
 
-    data = _import(fake_provider_client)
-    profile_id = _fake_profile(fake_provider_client)
+    data = import_sample(fake_provider_client, SAMPLE)
+    profile_id = create_fake_profile(fake_provider_client, name="投影用测试提供方")
     _create_and_run(fake_provider_client, migrated_settings, data["book_id"], profile_id)
 
     response = fake_provider_client.get(
@@ -254,7 +233,7 @@ def test_projection_assigns_stable_colors_and_horizon_withholds_late_evidence(
 ) -> None:
     """有明确归属时给颜色/编号；初读 horizon 之下的后文证据不下发颜色。"""
 
-    data = _import(fake_provider_client)
+    data = import_sample(fake_provider_client, SAMPLE)
     book_id = data["book_id"]
 
     engine = create_db_engine(migrated_settings)
@@ -378,7 +357,7 @@ def test_projection_is_read_only_and_needs_no_model(
 ) -> None:
     """投影只读：多次请求不会新增标注或推理尝试。"""
 
-    data = _import(fake_provider_client)
+    data = import_sample(fake_provider_client, SAMPLE)
     book_id = data["book_id"]
 
     engine = create_db_engine(migrated_settings)
@@ -428,8 +407,8 @@ def test_deterministic_fake_provider_produces_colored_projection(tmp_path) -> No
     run_migrations(settings)
     app = create_app(settings)
     with TestClient(app) as client:
-        data = _import(client)
-        profile_id = _fake_profile(client)
+        data = import_sample(client, SAMPLE)
+        profile_id = create_fake_profile(client, name="投影用测试提供方")
         job = client.post(
             "/api/jobs",
             json={

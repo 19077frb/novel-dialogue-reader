@@ -10,7 +10,6 @@ from .enums import (
     Assignment,
     QuoteKind,
     ReadingMode,
-    SceneStatus,
     SpeakerBasis,
 )
 
@@ -89,12 +88,3 @@ class AnnotationsResponse(ApiModel):
     legend: list[SpeakerLegendItemOut] = Field(default_factory=list)
     counts: AnnotationCountsOut
     scenes: list[dict[str, object]] = Field(default_factory=list)
-
-
-class SceneSummaryOut(ApiModel):
-    scene_id: str
-    scene_ref: str | None = None
-    status: SceneStatus
-    start_cp: int = Field(ge=0)
-    end_cp: int | None = None
-    participants: list[SpeakerLegendItemOut] = Field(default_factory=list)

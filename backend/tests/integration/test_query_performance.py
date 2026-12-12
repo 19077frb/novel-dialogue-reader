@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import event, inspect, select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
+from fixtures.database import counted_queries
 from ndr.api.pagination import encode_cursor
 from ndr.config import Settings
 from ndr.corrections.invalidator import mark_stale
@@ -27,20 +27,6 @@ from ndr.storage.base import Base
 from ndr.storage.engine import head_revision
 from ndr.storage.migrate import run_migrations
 from ndr.storage.models import Annotation, Book, Chapter, ContentNode, Quote, ReviewItem
-
-
-@contextmanager
-def counted_queries(engine):
-    statements = []
-
-    def capture(conn, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
-        yield statements
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
 
 
 def test_library_paging_is_chronological_and_constant_query_count(migrated_engine) -> None:

@@ -40,6 +40,7 @@ from ..ingest.deletion import delete_book
 from ..ingest.encoding import DecodeFailure
 from ..ingest.epub import EpubError, EpubLimits, parse_epub
 from ..ingest.query import (
+    active_book_version_or_409,
     active_version,
     book_out,
     content_nodes,
@@ -255,15 +256,7 @@ def list_chapters_route(
     book_id: str,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[list[ChapterOut]]:
-    book = get_book_or_404(session, book_id)
-    version = active_version(session, book)
-    if version is None:
-        raise ApiError(
-            ErrorCode.NOT_FOUND,
-            "书籍还没有可用版本",
-            details={"book_id": book_id},
-            status_code=409,
-        )
+    _, version = active_book_version_or_409(session, book_id)
     return DataEnvelope(
         data=list_chapters(session, version.id),
         request_id=current_request_id(request),
@@ -431,15 +424,7 @@ def content_route(
     session: Session = Depends(get_session),
 ) -> DataEnvelope[ContentResponse]:
     settings: Settings = request.app.state.settings
-    book = get_book_or_404(session, book_id)
-    version = active_version(session, book)
-    if version is None:
-        raise ApiError(
-            ErrorCode.NOT_FOUND,
-            "书籍还没有可用版本",
-            details={"book_id": book_id},
-            status_code=409,
-        )
+    book, version = active_book_version_or_409(session, book_id)
     response = content_nodes(
         session,
         settings,

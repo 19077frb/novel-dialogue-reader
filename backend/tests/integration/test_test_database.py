@@ -47,6 +47,8 @@ def imported_client(fake_provider_client):
 
 def test_later_migrated_fixture_keeps_live_client_data(imported_client, migrated_settings):
     client, imported = imported_client
+    assert client.app.state.settings.allow_fake_provider
+    assert not migrated_settings.allow_fake_provider
     assert client.get(f"/api/books/{imported['book_id']}").status_code == 200
     with closing(sqlite3.connect(migrated_settings.database_path)) as db:
         assert db.execute("SELECT id FROM books").fetchall() == [(imported["book_id"],)]

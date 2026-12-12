@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.corrections import import_sample
 from ndr.config import Settings
 from ndr.context.service import load_window_inputs, plan_range
 from ndr.context.window_builder import WindowInputs, plan_windows
@@ -333,12 +334,7 @@ def test_expression_unknown_does_not_create_people(
 
 
 def _import(client: TestClient) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
+    return import_sample(client, SAMPLE)
 
 
 def _targets(inputs: WindowInputs) -> list[str]:

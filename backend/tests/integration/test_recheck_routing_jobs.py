@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.corrections import create_fake_profile, import_sample
 from ndr.config import Settings
 from ndr.context.budget import BudgetPolicy
 from ndr.domain.enums import InferenceRunState, JobState
@@ -57,27 +58,11 @@ DROPPED_MARKER = "她把收好的雨伞靠在门边"
 
 
 def _import(client: TestClient, sample: str = SAMPLE) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("live-probe.txt", sample.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
+    return import_sample(client, sample, filename="live-probe.txt")
 
 
 def _profile(client: TestClient, name: str = "复核路由提供方", model: str = "fake-model") -> str:
-    response = client.post(
-        "/api/model-profiles",
-        json={
-            "name": name,
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": model,
-            "credential_mode": "none",
-        },
-    )
-    assert response.status_code == 201, response.text
-    return response.json()["data"]["id"]
+    return create_fake_profile(client, name=name, model=model)
 
 
 def _create_job(

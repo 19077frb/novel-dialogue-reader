@@ -4,6 +4,8 @@
 
 Windows 免安装包由 GitHub Actions 手动构建和发布，流程与本地验收见 [发布指南](docs/RELEASING.md)。二进制仅发布为 Release 附件，不提交构建成品。
 
+[启动开发环境](#2-本地开发) · [验证改动](#7-测试要求) · [排查日志](#日志排查与容量) · [维护数据库](#数据库空间维护)
+
 ## 1. 开发原则
 
 - 原文不可变；模型结果、人工更正和导出快照单独保存。
@@ -37,35 +39,31 @@ Windows 免安装包由 GitHub Actions 手动构建和发布，流程与本地�
 
 运行记录位于仓库的 `data/run/serve-cmd.json`，包含进程创建时间、解释器路径和启动标识；更换书库后仍通过同一记录停止。停止等待超过 30 秒时保留记录，服务继续收尾，稍后可重试。旧 PowerShell 入口的运行记录缺少这些身份信息，请先在旧启动窗口按 `Ctrl+C` 结束，再使用新版 `start.bat`。
 
-需要前后端热更新时使用下面的开发入口：
+### 开发环境与接口生成
+
+以下命令从仓库根目录运行。需要热更新时，先安装依赖，再启动前后端。
 
 ```powershell
 uv sync --project backend --all-groups
-Push-Location frontend
-npm ci
-Pop-Location
+npm --prefix frontend ci
 pwsh -File scripts/dev.ps1
 ```
 
-数据库迁移：
+检查数据库版本用 `current`。升级前请先停服并备份目标书库，再运行 `upgrade head`。
 
 ```powershell
-uv run --project backend alembic -c backend/alembic.ini upgrade head
 uv run --project backend alembic -c backend/alembic.ini current
+uv run --project backend alembic -c backend/alembic.ini upgrade head
 ```
 
-生成 API 文件和前端类型：
+改动接口后，依次生成 OpenAPI 和前端类型。两份生成文件随源码一起提交。
 
 ```powershell
 uv run --project backend python backend/scripts/export_openapi.py --output docs/openapi.json
 npm --prefix frontend run generate:api
 ```
 
-完整验证：
-
-```powershell
-pwsh -File scripts/verify.ps1
-```
+验证生成结果见[测试要求](#7-测试要求)。
 
 ## 3. 数据和持久化约束
 
@@ -145,13 +143,25 @@ pwsh -File scripts/verify.ps1
 
 ## 7. 测试要求
 
-按改动范围运行最小相关测试，并在提交前运行：
+从仓库根目录按改动选择检查。开发时可以单独定位失败，提交前运行完整验证。
+
+| 目的 | 命令 |
+| --- | --- |
+| 验证书籍导入与正文分页 | `uv run --project backend python -m pytest backend/tests/integration/test_book_import.py` |
+| 核对 OpenAPI，保留已有文件 | `uv run --project backend python backend/scripts/export_openapi.py --output docs/openapi.json --check` |
+| 核对前端生成类型 | `npm --prefix frontend run check:api` |
+| 检查前端依赖策略 | `npm --prefix frontend run check:dependencies` |
+| 只运行书架组件测试 | `npm --prefix frontend run test -- LibraryPage` |
+
+完整验证脚本依次运行 Ruff、全部后端测试、OpenAPI 一致性、前端类型和 API 一致性、前端单元测试与生产构建。上表的依赖策略检查在 CI 独立运行，本地改动依赖时请另行执行。
 
 ```powershell
 pwsh -File scripts/verify.ps1
 ```
 
-重要行为需要覆盖：
+### 回归范围
+
+关键行为应覆盖以下边界。
 
 - 原文和码点范围不漂移。
 - 用户锁定结果不被覆盖。
@@ -164,24 +174,32 @@ pwsh -File scripts/verify.ps1
 
 仓库修改先创建或复用中文Issue，规范描述目标与验收条件；在独立分支提出关联PR，最新GitHub检查及前端生产构建成功后再合并主分支，不直接推送main。完整协作与提交约束见 [AGENTS.md](AGENTS.md)。这是贡献流程，不代表远端已启用服务器端分支保护。
 
-### 测试隔离与CI耗时
+### 本地测试隔离与 CI 分组
 
-普通数据库测试从每个pytest进程中真实迁移得到的空库模板生成独立副本，不共享可写数据库或应用对象。已有测试库不会被空模板覆盖；空库初始化、历史升级、迁移回退及离线维护测试仍执行真实迁移。模板仅在临时目录中存在，不存入仓库、书库或Actions缓存。
+每个 pytest 进程从真实迁移生成空库模板，普通用例从模板复制独立书库。已有数据库不会被空模板覆盖。空库初始化、历史升级、回退及离线维护仍会执行真实迁移。模板不进入仓库或 Actions 缓存。
 
-数据库回归Actions保留全部后端测试，分为 `unit`、`database`、`integration-1`、`integration-2` 四组，最多四组并行。分组脚本和测试保证文件不遗漏、不重复；其中一组失败不会取消其他组，原 `database` 汇总检查必须在静态检查和全部测试组通过后才能通过。同一分支或PR的新提交会取消该回归工作流的旧运行，不取消独立的发布工作流；行为遵循 [GitHub并发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)。实际并行数仍受账号可用runner限制。
+- 常规测试运行期间，保存的应用设置指向 pytest 临时目录。共享书库夹具忽略工作目录的 `.env`，配置优先级测试使用自己的文件。进程环境变量仍可生效。
+- 需要离线模型时使用 `fake_provider_client`。它在配置副本中启用 FakeProvider。上传样例和创建模拟模型可复用 [corrections.py](backend/tests/fixtures/corrections.py)，统计 SQL 次数可复用 [database.py](backend/tests/fixtures/database.py) 的 `counted_queries`。
 
-`unit` 收集全部单元测试，`database` 收集已登记的数据库测试（含离线存储保留）。其余集成测试先按文件路径排序交替分配，再依据实测耗时将少量较慢文件固定到 `integration-2`；规则由 [分组脚本](backend/scripts/run_test_group.py) 维护，新文件仍会自动纳入。后续可根据各组JUnit附件重新评估分配，实际耗时受测试变化和runner环境影响。
+[回归工作流](.github/workflows/schema-indexes.yml) 对每个 PR 运行，包括仅改文档的 PR。主分支推送按工作流路径触发，任务分支推送本身不另跑一遍。新提交会取消同组旧运行，合并前核对最新结果。发布工作流独立执行，生产构建只生成网页资源。打包与发布见[发布指南](docs/RELEASING.md)。
 
-所有PR（包括仅修改文档的PR）都会执行该验证，不按修改路径跳过；主分支推送前端、后端或验证依赖也会触发检查。任务分支不另开push检查，避免同一修改因push和PR重复执行。前端在独立并行任务中执行类型、API一致性、单元测试及生产构建，`database` 总检查也必须等待前端成功。PR新增提交后需重新等待最新结果，不能使用旧提交或本地结果替代。这里的生产构建生成前端资源，不自动打包EXE或发布Release；免安装发布仍按 [发布指南](docs/RELEASING.md) 显式执行。
+| 检查 | 内容 |
+| --- | --- |
+| `checks` | Ruff、OpenAPI 一致性 |
+| `Tests` | 最多四组并行，每组失败不取消其他组。单元测试归入 `unit`，已登记的数据库和维护用例归入 `database`，其余由[分组脚本](backend/scripts/run_test_group.py)分配到两组集成测试 |
+| `frontend` | 依赖策略、类型、API 一致性、单元测试与生产构建 |
+| `database` 汇总 | 等待上面所有组成功，与同名后端测试组分开看 |
 
-本地默认 `verify.ps1` 仍执行全量检查，并输出最慢的20项测试阶段（包括准备、执行和清理）。本地验证与CI前端步骤先运行 `typecheck`，再以 `build:assets` 生成生产资源，避免重复类型检查；单独运行 `npm --prefix frontend run build` 仍包含类型检查和生产构建。`build:assets` 只用于已经完成类型检查的流程。从项目根目录复现某组：
+复现一组测试，或只列出该组收集的用例。
 
 ```powershell
 uv run --project backend python backend/scripts/run_test_group.py --group database
 uv run --project backend python backend/scripts/run_test_group.py --group integration-1 --collect-only
 ```
 
-每个CI组也输出耗时，并提供保留7天的JUnit附件，便于定位慢测试和失败，不代表真实模型质量。选择分组不依据本次修改文件；发布工作流继续执行全量验收，不绕过迁移或索引检查。
+本地全量检查和 CI 分组会列出耗时最长的 20 个测试阶段。CI 的 JUnit 附件保留 7 天。前端先运行 `typecheck` 再用 `build:assets` 构建，单独运行 `npm --prefix frontend run build` 已包含类型检查。
+
+### 管理测试临时目录
 
 pytest 默认在系统临时目录下统一管理编号会话。成功用例的 `tmp_path` 在用例结束时清理，整轮成功时也清理会话目录及空库模板；失败后的编号会话目录最多保留三轮，便于排查。仍在运行的会话有锁保护，崩溃、文件占用或权限问题可能延迟清理。
 

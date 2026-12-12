@@ -9,11 +9,11 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.corrections import import_sample
 from ndr.config import Settings
 from ndr.context.budget import BudgetPolicy
 from ndr.context.service import load_window_inputs, plan_range
 from ndr.domain.enums import ReadingMode
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import BookVersion, Quote
 from ndr.storage.transactions import transaction
 
@@ -33,36 +33,22 @@ SAMPLE = (
 )
 
 
-def _import(client: TestClient) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
-
-
 def test_plan_covers_all_candidates_within_budget(
     migrated_client: TestClient, migrated_settings: Settings
 ) -> None:
-    data = _import(migrated_client)
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            version = session.get(BookVersion, data["book_version_id"])
-            assert version is not None
-            quote_ids = list(
-                session.execute(
-                    select(Quote.id)
-                    .where(Quote.book_version_id == version.id, Quote.nesting_depth == 0)
-                    .order_by(Quote.start_cp)
-                ).scalars()
-            )
-            policy = BudgetPolicy(context_tokens=60, overlap_tokens=10)
-            plan = plan_range(session, migrated_settings, version, policy=policy)
-    finally:
-        engine.dispose()
+    data = import_sample(migrated_client, SAMPLE)
+    with transaction(migrated_client.app.state.session_factory) as session:
+        version = session.get(BookVersion, data["book_version_id"])
+        assert version is not None
+        quote_ids = list(
+            session.execute(
+                select(Quote.id)
+                .where(Quote.book_version_id == version.id, Quote.nesting_depth == 0)
+                .order_by(Quote.start_cp)
+            ).scalars()
+        )
+        policy = BudgetPolicy(context_tokens=60, overlap_tokens=10)
+        plan = plan_range(session, migrated_settings, version, policy=policy)
 
     covered = [quote_id for window in plan.windows for quote_id in window.target_quote_ids]
     assert covered == quote_ids  # 顺序一致、无丢失
@@ -83,24 +69,19 @@ def test_plan_covers_all_candidates_within_budget(
 def test_windows_carry_overlap_between_chapters(
     migrated_client: TestClient, migrated_settings: Settings
 ) -> None:
-    data = _import(migrated_client)
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            version = session.get(BookVersion, data["book_version_id"])
-            assert version is not None
-            inputs = load_window_inputs(session, migrated_settings, version)
-            # 第二章的对白（跨章节）作为目标时，上下文仍能包含第一章末尾的 Gap
-            targets = [quote.quote_id for quote in inputs.quotes if quote.nesting_depth == 0]
-            plan = plan_range(
-                session,
-                migrated_settings,
-                version,
-                start_cp=inputs.quotes[-1].start_cp,  # 只处理最后一条
-            )
-    finally:
-        engine.dispose()
+    data = import_sample(migrated_client, SAMPLE)
+    with transaction(migrated_client.app.state.session_factory) as session:
+        version = session.get(BookVersion, data["book_version_id"])
+        assert version is not None
+        inputs = load_window_inputs(session, migrated_settings, version)
+        # 第二章的对白（跨章节）作为目标时，上下文仍能包含第一章末尾的 Gap
+        targets = [quote.quote_id for quote in inputs.quotes if quote.nesting_depth == 0]
+        plan = plan_range(
+            session,
+            migrated_settings,
+            version,
+            start_cp=inputs.quotes[-1].start_cp,  # 只处理最后一条
+        )
 
     assert len(targets) >= 4
     assert len(plan.windows) == 1
@@ -113,27 +94,22 @@ def test_windows_carry_overlap_between_chapters(
 def test_horizon_limits_context_but_not_targets(
     migrated_client: TestClient, migrated_settings: Settings
 ) -> None:
-    data = _import(migrated_client)
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            version = session.get(BookVersion, data["book_version_id"])
-            assert version is not None
-            inputs = load_window_inputs(session, migrated_settings, version)
-            first_quote = inputs.quotes[0]
-            horizon = first_quote.end_cp + 5
-            plan = plan_range(
-                session,
-                migrated_settings,
-                version,
-                start_cp=first_quote.start_cp,
-                end_cp=first_quote.end_cp,
-                reading_mode=ReadingMode.INITIAL,
-                visible_horizon_cp=horizon,
-            )
-    finally:
-        engine.dispose()
+    data = import_sample(migrated_client, SAMPLE)
+    with transaction(migrated_client.app.state.session_factory) as session:
+        version = session.get(BookVersion, data["book_version_id"])
+        assert version is not None
+        inputs = load_window_inputs(session, migrated_settings, version)
+        first_quote = inputs.quotes[0]
+        horizon = first_quote.end_cp + 5
+        plan = plan_range(
+            session,
+            migrated_settings,
+            version,
+            start_cp=first_quote.start_cp,
+            end_cp=first_quote.end_cp,
+            reading_mode=ReadingMode.INITIAL,
+            visible_horizon_cp=horizon,
+        )
 
     window = plan.windows[0]
     assert window.target_quote_ids == (first_quote.quote_id,)
