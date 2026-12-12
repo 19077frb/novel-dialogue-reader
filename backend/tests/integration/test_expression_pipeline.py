@@ -16,7 +16,7 @@ from ndr.domain.enums import (
 from ndr.jobs.scheduler import reconcile_job, run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.llm.errors import ProviderError, ProviderErrorKind
-from ndr.llm.expression_review import REVIEW_VERSION
+from ndr.llm.expression_review import ADJUDICATION_VERSION, REVIEW_VERSION
 from ndr.storage.models import (
     Annotation,
     BookCharacter,
@@ -795,6 +795,88 @@ def test_format_failure_and_corrected_response_are_both_reused_after_pause(fake_
         )
         assert len(attempts) == 3
         assert sum(json.loads(a.usage_json)["total_tokens"] for a in attempts) == 90
+
+
+@pytest.mark.parametrize("mode", ["current", "legacy", "changed", "retry"])
+def test_sparse_adjudication_resume_binds_protocol_and_keeps_real_answers(fake_provider_client, mode):
+    client = fake_provider_client
+    create, factory = prepare(client, all_quotes=True, auxiliary=True)
+    job = create("sparse-adjudication")
+    if mode in {"legacy", "retry"}:
+        with transaction(factory) as session:
+            stored = session.get(Job, job["id"])
+            if mode == "legacy":
+                scope = json.loads(stored.range_json)
+                assert scope.pop("adjudication_protocol") == ADJUDICATION_VERSION
+                stored.range_json = json.dumps(scope)
+            else:
+                stored.budget_json = json.dumps({"max_recheck_rounds": 1, "max_format_retries": 1})
+
+    def pause():
+        with transaction(factory) as session:
+            session.get(Job, job["id"]).state = JobState.PAUSING
+
+    class SparseAdapter(StageAdapter):
+        async def generate_labels(self, request):
+            result = await super().generate_labels(request)
+            stage = request.get("review_stage", "")
+            data = json.loads(request["messages"][1]["content"])
+            if stage.startswith("review:"):
+                result["labels"][1]["character"] = next(
+                    c["id"] for c in data["candidates"] if c["name"] == "许晴"
+                )
+            elif stage.startswith("adjudication:"):
+                assert request["messages"][:2] == self.calls[1]["payload"]["messages"][:2]
+                prompt = request["messages"][2]["content"]
+                plans = json.loads(prompt.rsplit("\n", 1)[1])
+                assert len(plans["first"]["labels"]) == len(plans["review"]["labels"]) == 2
+                assert plans.get("targets") == (None if mode == "legacy" else data["targets"][1:])
+                if mode == "legacy":
+                    assert list(plans) == ["first", "review"]
+                    assert prompt == (
+                        "双方答案仅是候选，请根据完整原文和双方证据裁决。"
+                        "允许有证据的第三种人物答案；无法区分则未知。"
+                        "不得改变场景，breaks为空。\n"
+                    ) + json.dumps(plans, ensure_ascii=False, separators=(",", ":"))
+                result["labels"] = result["labels"][1:]
+                if mode == "retry" and len(self.calls) == 3:
+                    result["labels"][0]["q"] = []
+            return result
+
+    adapter = SparseAdapter(["林舟", "林舟", "顾宁"], pause=(3, pause))
+
+    def run():
+        return run_job(factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter)
+
+    assert run().state is JobState.PAUSED
+    with transaction(factory) as session:
+        stored = session.get(Job, job["id"])
+        checkpoint = json.loads(stored.checkpoint_json)
+        entry = next(iter(checkpoint["expression_reviews"].values()))
+        assert entry.get("adjudication_protocol") == (None if mode == "legacy" else ADJUDICATION_VERSION)
+        if mode == "changed":
+            entry.pop("adjudication_protocol")
+            stored.checkpoint_json = json.dumps(checkpoint)
+        stored.state = JobState.QUEUED
+    outcome = run()
+    assert len(adapter.calls) == (4 if mode == "retry" else 3)
+    if mode == "retry":
+        assert "目标编号" in adapter.calls[-1]["payload"]["messages"][-1]["content"]
+    if mode == "changed":
+        assert outcome.state is JobState.FAILED and "invalid_review_restore" in outcome.errors
+        return
+    assert outcome.state is JobState.COMPLETED, outcome.errors
+    with factory() as session:
+        first, second = session.scalars(
+            select(Annotation).join(Quote, Quote.id == Annotation.quote_id).order_by(Quote.start_cp)
+        )
+        assert session.get(SpeakerGroup, first.speaker_id).canonical_name == "林舟"
+        assert first.status is AnnotationStatus.ACCEPTED
+        if mode == "legacy":
+            assert second.status is AnnotationStatus.PROVISIONAL
+        else:
+            assert second.status is AnnotationStatus.ACCEPTED
+            assert session.get(SpeakerGroup, second.speaker_id).canonical_name == "顾宁"
 
 
 @pytest.mark.parametrize("verdict", ["support_challenger", "undecidable"])

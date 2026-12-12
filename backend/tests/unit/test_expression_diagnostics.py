@@ -15,7 +15,7 @@ from ndr.evaluation.owner_constraints import ConstrainedOwnerProtocol
 from ndr.llm.errors import InvalidModelOutput
 from ndr.llm.expression_compiler import compile_expression_output
 from ndr.llm.expression_diagnostics import DIAGNOSTICS_VERSION, compile_expression_diagnostics
-from ndr.llm.expression_review import snapshot
+from ndr.llm.expression_review import agreed_challenges, omittable_agreements, reconcile, snapshot
 from ndr.llm.expression_task import ProjectedCompactTask
 
 
@@ -183,6 +183,79 @@ def production_task(version=DIAGNOSTICS_VERSION):
         ),
         auxiliary_protocol=version,
     )
+
+
+def test_sparse_adjudication_preserves_original_evidence_and_real_challenges_only():
+    projected = production_task()
+    first = snapshot(payload(), projected, call_ref="first")
+    second = payload()
+    second["labels"][1]["character"] = "C2"
+    reviewed = snapshot(second, projected, call_ref="review")
+    optional = omittable_agreements(projected, first, reviewed, reviewed["primary_payload"])
+    assert set(optional) == {"Q1", "Q3"}
+    full = payload()
+    full["labels"][1].update(basis="response_link", evidence=["Q1"])
+    full["labels"][2]["character"] = "C2"
+    sparse = {"labels": deepcopy(full["labels"][1:])}
+    third = snapshot(sparse, projected, call_ref="third", optional_rows=optional)
+    a, b, c = first["decisions"], reviewed["decisions"], third["decisions"]
+    assert set(c) == {"q2", "q3"} and c["q2"].evidence == ("q1",)
+    assert third["primary_payload"] == sparse == {"labels": full["labels"][1:]}
+    assert agreed_challenges(a, b, c) == ("q3",)
+    resolved, reasons = reconcile(a, b, adjudicated=c)
+    assert resolved["q1"].source_ref == "review" and resolved["q2"].source_ref == "third"
+    assert reasons["q3"] == "agreement_challenge_pending" and not resolved["q3"].admissible
+    complete = snapshot(full, projected, call_ref="third", optional_rows=optional)
+    assert reconcile(a, b, adjudicated=complete["decisions"]) == (resolved, reasons)
+
+    required, challenge = sparse["labels"]
+    for labels in (
+        [challenge], [required, required], [required, challenge, challenge],
+        [required, {**challenge, "q": "Q9"}], [{**required, "evidence": ["G1"]}],
+    ):
+        with pytest.raises((ValueError, InvalidModelOutput)):
+            snapshot({"labels": labels}, projected, call_ref="third", optional_rows=optional)
+    for malformed in ([], {}, None, [["Q2"]]):
+        with pytest.raises(ValueError, match="编号"):
+            snapshot({"labels": [{**required, "q": malformed}]}, projected,
+                     call_ref="third", optional_rows=optional)
+        if malformed != []:
+            with pytest.raises(ValueError, match="needs_context"):
+                snapshot({**sparse, "needs_context": malformed}, projected,
+                         call_ref="third", optional_rows=optional)
+    with pytest.raises((ValueError, InvalidModelOutput)):
+        snapshot(sparse, projected, call_ref="third")
+
+
+def test_adjudication_keeps_weak_unknown_different_kind_and_auxiliary_dependencies_mandatory():
+    projected = production_task()
+    data = payload()
+    first = snapshot(data, projected, call_ref="first")
+    for change in (
+        {"kind": "thought"},
+        {"basis": "style_only"},
+        {"character": None, "basis": "insufficient", "evidence": []},
+        {"basis": "coreference", "evidence": ["Q1"]},
+    ):
+        review = payload()
+        review["labels"][0].update(change)
+        second = snapshot(review, projected, call_ref="review")
+        assert "Q1" not in omittable_agreements(projected, first, second, review)
+        assert "Q1" not in omittable_agreements(projected, second, first, data)
+    blocked = snapshot({**data, "needs_context": ["Q1"]}, projected, call_ref="first")
+    assert "Q1" not in omittable_agreements(projected, blocked, first, data)
+    anonymous = replace(task(), candidates=(Candidate("C1", "person", "同学"),))
+    plain = snapshot(data, anonymous, call_ref="first")
+    assert not omittable_agreements(anonymous, plain, plain, data)
+
+    optional = omittable_agreements(projected, first, first, data)
+    data["labels"][1].update(
+        addressee="C2", addressee_evidence=["Q1"], owner_depends_on_addressee=True
+    )
+    dependent = snapshot(data, projected, call_ref="full", optional_rows=optional)
+    assert not omittable_agreements(projected, dependent, first, payload())
+    with pytest.raises(ValueError, match="全量"):
+        snapshot({"labels": data["labels"][1:]}, projected, call_ref="third", optional_rows=optional)
 
 
 @pytest.mark.parametrize("invalid", [[], {}, 7, None])

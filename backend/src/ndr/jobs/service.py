@@ -413,7 +413,7 @@ def create_inference_job(
         and protocol != PRODUCTION_EXPRESSION_VERSION
     ):
         raise ApiError.validation("完整章节上下文策略须配合短表达协议")
-    from ..llm.expression_review import REVIEW_VERSION
+    from ..llm.expression_review import ADJUDICATION_VERSION, REVIEW_VERSION
 
     review_protocol = range_payload.get("review_protocol")
     if review_protocol is not None and (
@@ -475,6 +475,12 @@ def create_inference_job(
         "visible_horizon_cp": visible_horizon_cp,
     }, settings=settings)
 
+    # Freeze server-owned behavior only after reuse and admission checks.
+    scope = dict(range_payload)
+    scope.pop("adjudication_protocol", None)
+    if review_protocol and not identity_feedback_protocol:
+        scope["adjudication_protocol"] = ADJUDICATION_VERSION
+
     job = Job(
         kind=kind,
         purpose=purpose,
@@ -483,7 +489,7 @@ def create_inference_job(
         state=JobState.QUEUED,
         range_json=json.dumps(
             {
-                **range_payload,
+                **scope,
                 "reading_mode": reading_mode.value,
                 "visible_horizon_cp": visible_horizon_cp,
                 "identity_input_version": IDENTITY_INPUT_VERSION,
