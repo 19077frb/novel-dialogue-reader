@@ -201,7 +201,9 @@ function loadBatch(saved: SavedBatch) {
 
 function pendingReview(job: JobDetailOut, windowId: string | null) {
   return job.state === 'NEEDS_RECONCILIATION' && !!windowId
-    && job.windows?.some(window => window.window_id === windowId && window.state === 'COMPLETED')
+    && job.windows?.some(window => window.state === 'COMPLETED' && (window.window_id === windowId
+      || (job.range?.answer_batch_version || job.checkpoint?.answer_splits)
+        && window.window_id === job.progress?.window_id))
 }
 
 async function reconcileBatchRequests(runtime: BatchRuntime, snapshot: BatchProgressSnapshot) {
@@ -359,8 +361,8 @@ async function submitBatchRequest(bookId: string, taskId: string, actions: Retry
     if (beforeCreate && retry.paid) await beforeCreate()
     const submit = async () => {
       assertCanCreate?.()
-      if (retry.action === 'resume') return resumeJob(retry.jobId)
-      await reconcileJob(retry.jobId, 'retry', retry.calls)
+      if (retry.action === 'resume') await resumeJob(retry.jobId, retry.calls)
+      else await reconcileJob(retry.jobId, 'retry', retry.calls)
       return fetchJob(retry.jobId)
     }
     try {
@@ -496,6 +498,9 @@ async function refreshChapterRetryState(bookId: string, chapterId: string, selec
       versionId: saved.execution.bookVersionId, idempotencyKey: request!.input.idempotencyKey, limit: 1 }))[0]
     if (job) checkJobScope(job, bookId, saved.execution.bookVersionId)
     let hint = job && recoveryHint(job)
+    const resumeDialogue = job?.kind === 'INFERENCE' && job.range?.output_protocol === 'expression-production-1'
+      && ['PAUSED', 'PARTIAL'].includes(job.state)
+    if (resumeDialogue) hint ??= '重试时会继续原任务，已保存的批次会保留，可能再次计费。'
     if (job && (hint || job.kind === 'CHARACTER_ROSTER' && ['FAILED', 'PAUSED', 'PARTIAL'].includes(job.state) && !outputRejected(job))) {
       const selected = !selectedId || selectedId === task.id
       const matches = request && request.type === task.type && (!request.jobId || request.jobId === job.id)
@@ -505,7 +510,7 @@ async function refreshChapterRetryState(bookId: string, chapterId: string, selec
         const option = options?.find(item => item.action === 'resume')
           ?? options?.find(item => item.action === 'reconcile_retry')
         if (option) {
-          hint = option.action === 'resume' ? '重试时会先恢复原任务已返回的结果。' : hint
+          if (option.action === 'resume' && !option.paid) hint = '重试时会先恢复原任务已返回的结果。'
           if (selected && matches) {
             actions.set(task.id, { jobId: job.id, calls: job.calls,
               action: option.action === 'resume' ? 'resume' : 'retry', paid: option.paid })
@@ -514,7 +519,7 @@ async function refreshChapterRetryState(bookId: string, chapterId: string, selec
           hint = '本章已有新的人物任务，请查看新任务。'
         }
       }
-      if (selected && job.state === 'NEEDS_RECONCILIATION' && !matches) {
+      if (selected && (job.state === 'NEEDS_RECONCILIATION' || resumeDialogue) && !matches) {
         hint = '原任务范围不明确，请在任务详情核对章节和窗口。'
       }
     }

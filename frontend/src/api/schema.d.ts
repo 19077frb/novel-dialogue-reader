@@ -5615,7 +5615,10 @@ export interface operations {
     };
     resume_job_route_api_jobs__job_id__resume_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 防止旧重试覆盖新调用 */
+                expected_calls?: number | null;
+            };
             header?: never;
             path: {
                 job_id: string;

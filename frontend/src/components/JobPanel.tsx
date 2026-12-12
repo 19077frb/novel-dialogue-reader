@@ -96,7 +96,7 @@ export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
   const action = useMutation({
     mutationFn: async (value: string) => {
       if (value === 'pause') await pauseJob(jobId)
-      else if (value === 'resume') await resumeJob(jobId)
+      else if (value === 'resume') await resumeJob(jobId, job.data?.calls)
       else if (value === 'run') await runJobNow(jobId)
       else if (value === 'reconcile_keep') await reconcileJob(jobId, 'keep_unknown', job.data?.calls)
       else if (value === 'reconcile_retry') await reconcileJob(jobId, 'retry', job.data?.calls)

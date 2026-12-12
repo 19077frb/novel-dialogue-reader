@@ -11,6 +11,7 @@ from ndr.context.service import load_window_inputs, plan_range
 from ndr.domain.enums import AnnotationStatus, JobState, ReadingMode, ReviewReason
 from ndr.jobs.scheduler import run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
+from ndr.llm.errors import ProviderError, ProviderErrorKind
 from ndr.storage.models import Annotation, BookVersion, InferenceRun, Job, Quote, ReviewItem
 
 TEXT = "第一章\n章首身份证据。\n林舟说：「你好。」\n陆欣答：「再见。」\n章末身份证据。\n第二章\n未来秘密。\n「下一章对白。」\n"
@@ -44,7 +45,8 @@ def prepare(client, text=TEXT):
 
 
 def create(
-    client, data, profile, *, scope=None, selected=None, horizon=None, mode="initial", rounds=None
+    client, data, profile, *, scope=None, selected=None, horizon=None, mode="initial", rounds=None,
+    retries=0,
 ):
     scope = {
         "context_policy": "context-chapter-1",
@@ -61,7 +63,7 @@ def create(
             "reading_mode": mode,
             "visible_horizon_cp": horizon,
             "budget": {
-                "max_format_retries": 0,
+                "max_format_retries": retries,
                 **({"max_recheck_rounds": rounds} if rounds is not None else {}),
             },
             "run_now": False,
@@ -213,6 +215,124 @@ def test_estimation_respects_the_explicit_policy_and_execution_window_ids(migrat
     actual = client.get(f"/api/jobs/{job['id']}").json()["data"]
     assert [w["window_id"] for w in actual["windows"]] == [
         w["window_id"] for w in estimate["windows"]
+    ]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_truncated_answer_splits_only_unsaved_targets_on_explicit_resume(
+    migrated_client, monkeypatch, legacy,
+):
+    client = migrated_client
+    text = "第一章\n" + "".join(f"林舟说：「回答{i}。」\n" for i in range(124))
+    data, profile, inputs = prepare(client, text + "第二章\n「未来对白。」\n")
+    scope = {"context_policy": "context-chapter-3", "output_protocol": "expression-production-1"}
+    url = f"/api/books/{data['book_id']}/estimates"
+    estimate = client.post(url, json={"range": scope}).json()["data"]
+    first, second = estimate["windows"]
+    assert first["target_count"] == 124 and first["answer_batches"] == 2
+    assert "answer_batches" not in second and estimate["window_count"] == 2
+    assert estimate["total_tokens"] == first["estimated_tokens"] + second["estimated_tokens"]
+    chosen = [first["window_id"]]
+    job = create(client, data, profile, scope=scope, selected=chosen, retries=2)
+    job_id = job["id"]
+    detail_url = f"/api/jobs/{job_id}"
+    factory = client.app.state.session_factory
+    if legacy:
+        with factory() as session:
+            saved = session.get(Job, job_id)
+            original = json.loads(saved.range_json)
+            original.pop("answer_batch_version")
+            saved.range_json = json.dumps(original)
+            session.commit()
+
+    class TruncateOnce(WholeAdapter):
+        async def generate_labels(self, payload):
+            result = await super().generate_labels(payload)
+            if len(self.calls) == (1 if legacy else 2):
+                raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, "输出已被截断", details={
+                    "finish_reason": "length", "requested_max_tokens": 32000,
+                    "usage": {"total_tokens": 32055}, "body": '{"labels":[{"q":"Q1"',
+                })
+            return result
+
+    adapter = TruncateOnce()
+    monkeypatch.setattr("ndr.jobs.scheduler._build_adapter", lambda *a, **kw: adapter)
+    assert run_with_adapter(client, job_id, adapter).state is JobState.PAUSED
+    paused = client.get(detail_url).json()["data"]
+    assert paused["progress"]["output_truncated"] and "拆小" in paused["last_error"]
+    assert paused["remaining_windows"] == 1
+    assert paused["calls"] == len(adapter.calls) == (1 if legacy else 2)
+    assert client.post(url, json={"range": scope}).json()["data"]["windows"][0][
+        "processing_status"
+    ] == "failed"
+    with factory() as session:
+        assert len(list(session.scalars(select(Annotation)))) == (0 if legacy else 62)
+        if legacy:
+            saved = session.get(Job, job_id)
+            progress = json.loads(saved.progress_json)
+            progress.pop("output_truncated")
+            saved.progress_json = json.dumps(progress)
+            saved.last_error = "INVALID_MODEL_OUTPUT: 输出已被截断"
+            session.commit()
+
+    response = client.post(f"{detail_url}/resume?expected_calls={paused['calls']}")
+    assert response.status_code == 202 and response.json()["data"]["job_id"] == job_id
+    done = client.get(detail_url).json()["data"]
+    assert done["state"] == "COMPLETED", done["last_error"]
+    assert done["range"]["selected_window_ids"] == chosen
+    assert done["remaining_windows"] == 0 and done["windows_total"] == (2 if legacy else 3)
+    assert done["usage"]["total_tokens"] == 32055 + 11 * done["windows_total"]
+    assert client.post(f"{detail_url}/resume?expected_calls={paused['calls']}").status_code == 409
+    requests = [call["payload"] for call in adapter.calls]
+    lengths = [len(p["target_quote_ids"]) for p in requests]
+    assert lengths == ([124, 62, 62] if legacy else [62, 62, 31, 31])
+    successful = requests[:paused["calls"] - 1] + requests[paused["calls"]:]
+    end = inputs.source_ranges[0][1]
+    assert [q for p in successful for q in p["target_quote_ids"]] == [
+        q.quote_id for q in inputs.quotes if q.start_cp < end
+    ]
+    for payload in successful:
+        sent = json.loads(payload["messages"][1]["content"])
+        assert "".join(f["text"] for f in sent["context"]) == inputs.canonical_text[:end]
+        labels = [f["ref"] for f in sent["context"] if f["kind"] == "target_quote"]
+        assert labels == sent["targets"] and len(labels) <= 64
+    status = client.post(url, json={"range": scope}).json()["data"]["windows"]
+    assert [item["processing_status"] for item in status] == ["completed", "unprocessed"]
+
+
+def test_repeated_truncation_keeps_failed_filter_and_never_restarts_saved_batches(
+    migrated_client, monkeypatch,
+):
+    client = migrated_client
+    text = "第一章\n" + "".join(f"「第{i}天。」" for i in range(65))
+    data, profile, _ = prepare(client, text)
+    scope = {"context_policy": "context-chapter-3", "output_protocol": "expression-production-1"}
+    job = create(client, data, profile, scope=scope, retries=1)
+    url = f"/api/jobs/{job['id']}"
+
+    class Repeat(WholeAdapter):
+        async def generate_labels(self, payload):
+            result = await super().generate_labels(payload)
+            if len(self.calls) in (2, 4):
+                raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, "截断", details={
+                    "finish_reason": "length", "usage": {"total_tokens": 55},
+                })
+            return result
+
+    adapter = Repeat()
+    monkeypatch.setattr("ndr.jobs.scheduler._build_adapter", lambda *a, **kw: adapter)
+    assert run_with_adapter(client, job["id"], adapter).state is JobState.PAUSED
+    assert client.post(url + "/resume?expected_calls=2").status_code == 202
+    assert client.post(url + "/resume?expected_calls=2").status_code == 409
+    partial = client.post(
+        f"/api/books/{data['book_id']}/estimates", json={"range": scope},
+    ).json()["data"]["windows"][0]
+    assert partial["processing_status"] == "failed" and partial["processed_target_count"] == 48
+    assert client.post(url + "/resume").status_code == 202
+    done = client.get(url).json()["data"]
+    assert done["state"] == "COMPLETED" and done["usage"]["total_tokens"] == 154
+    assert [len(c["payload"]["target_quote_ids"]) for c in adapter.calls] == [
+        32, 33, 16, 17, 8, 9,
     ]
 
 
