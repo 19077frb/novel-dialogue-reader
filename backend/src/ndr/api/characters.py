@@ -34,6 +34,7 @@ from ..domain.characters import (
 from ..domain.common import DataEnvelope
 from ..domain.enums import JobKind, JobState
 from ..domain.jobs import JobDetailOut
+from ..ingest.query import get_book_or_404
 from ..jobs.scheduler import run_job
 from ..jobs.service import job_detail
 from ..storage.models import Book, BookVersion, Chapter, Job, ModelProfile
@@ -55,7 +56,7 @@ def latest_auto_merge_route(
     book_version_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[CharacterAutoMergeResultOut | None]:
-    version = _version_or_400(session, _book_or_404(session, book_id), book_version_id)
+    _, version = _book_version_or_400(session, book_id, book_version_id)
     job = session.scalar(
         select(Job)
         .where(
@@ -80,7 +81,7 @@ def latest_auto_merge_route(
 def set_character_color_route(request: Request, book_id: str, entry_id: str,
                               payload: CharacterColorIn) -> DataEnvelope[CharacterDirectoryOut]:
     with transaction(request.app.state.session_factory) as session:
-        version = _version_or_400(session, _book_or_404(session, book_id), payload.book_version_id)
+        _, version = _book_version_or_400(session, book_id, payload.book_version_id)
         result = set_color(session, version, entry_id, payload)
     return DataEnvelope(data=result, request_id=current_request_id(request))
 
@@ -99,8 +100,7 @@ def auto_merge_characters_route(
 ) -> DataEnvelope[JobDetailOut]:
     factory = request.app.state.session_factory
     with admission_transaction(factory) as session:
-        book = _book_or_404(session, book_id)
-        version = _version_or_400(session, book, payload.book_version_id)
+        book, version = _book_version_or_400(session, book_id, payload.book_version_id)
         if book.active_version_id != version.id:
             raise ApiError.validation("只能自动合并当前书籍版本的人物")
         profile = session.get(ModelProfile, payload.profile_id)
@@ -133,7 +133,7 @@ def auto_merge_result_route(
     job_id: str,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[CharacterAutoMergeResultOut]:
-    _book_or_404(session, book_id)
+    get_book_or_404(session, book_id)
     job = session.get(Job, job_id)
     if not job or job.book_id != book_id or job.kind is not JobKind.CHARACTER_MERGE:
         raise ApiError.not_found("自动合并任务不存在")
@@ -151,7 +151,7 @@ def confirm_auto_merge_route(
     request: Request, book_id: str, job_id: str, payload: CharacterAutoMergeConfirmIn
 ) -> DataEnvelope[CharacterAutoMergeResultOut]:
     with transaction(request.app.state.session_factory) as session:
-        _book_or_404(session, book_id)
+        get_book_or_404(session, book_id)
         job = session.get(Job, job_id)
         if not job or job.book_id != book_id or job.kind is not JobKind.CHARACTER_MERGE:
             raise ApiError.not_found("自动合并任务不存在")
@@ -173,7 +173,7 @@ def character_directory_route(
     book_version_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[list[CharacterDirectoryOut]]:
-    version = _version_or_400(session, _book_or_404(session, book_id), book_version_id)
+    _, version = _book_version_or_400(session, book_id, book_version_id)
     return DataEnvelope(data=directory(session, version), request_id=current_request_id(request))
 
 
@@ -189,7 +189,7 @@ def edit_character_route(
     payload: CharacterEditIn,
 ) -> DataEnvelope[CharacterDirectoryOut]:
     with transaction(request.app.state.session_factory) as session:
-        version = _version_or_400(session, _book_or_404(session, book_id), payload.book_version_id)
+        _, version = _book_version_or_400(session, book_id, payload.book_version_id)
         result = edit(session, version, entry_id, payload)
     return DataEnvelope(data=result, request_id=current_request_id(request))
 
@@ -206,30 +206,24 @@ def merge_character_route(
     payload: CharacterMergeIn,
 ) -> DataEnvelope[CharacterDirectoryOut]:
     with transaction(request.app.state.session_factory) as session:
-        version = _version_or_400(session, _book_or_404(session, book_id), payload.book_version_id)
+        _, version = _book_version_or_400(session, book_id, payload.book_version_id)
         result = merge(session, version, entry_id, payload, settings=request.app.state.settings)
     return DataEnvelope(data=result, request_id=current_request_id(request))
 
 
-def _book_or_404(session: Session, book_id: str) -> Book:
-    book = session.get(Book, book_id)
-    if book is None:
-        raise ApiError.not_found("书籍不存在", book_id=book_id)
-    return book
-
-
-def _version_or_400(
+def _book_version_or_400(
     session: Session,
-    book: Book,
+    book_id: str,
     book_version_id: str | None,
-) -> BookVersion:
+) -> tuple[Book, BookVersion]:
+    book = get_book_or_404(session, book_id)
     version_id = book_version_id or book.active_version_id
     if not version_id:
         raise ApiError.validation("书籍还没有可用版本", book_id=book.id)
     version = session.get(BookVersion, version_id)
     if version is None or version.book_id != book.id:
         raise ApiError.validation("book_version_id 不属于该书籍", book_version_id=version_id)
-    return version
+    return book, version
 
 
 def _chapter_or_400(session: Session, version: BookVersion, chapter_id: str) -> Chapter:
@@ -250,8 +244,7 @@ def list_book_characters_route(
     book_version_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[list[BookCharacterOut]]:
-    book = _book_or_404(session, book_id)
-    version = _version_or_400(session, book, book_version_id)
+    _, version = _book_version_or_400(session, book_id, book_version_id)
     return DataEnvelope(
         data=list_book_characters_out(session, version),
         request_id=current_request_id(request),
@@ -276,8 +269,7 @@ def analyze_character_roster_route(
     factory = request.app.state.session_factory
 
     with admission_transaction(factory) as session:
-        book = _book_or_404(session, book_id)
-        version = _version_or_400(session, book, payload.book_version_id)
+        book, version = _book_version_or_400(session, book_id, payload.book_version_id)
         chapter = _chapter_or_400(session, version, chapter_id)
         profile = session.get(ModelProfile, payload.profile_id)
         if profile is None:
@@ -326,8 +318,7 @@ def get_character_roster_route(
     book_version_id: str | None = None,
     session: Session = Depends(get_session),
 ) -> DataEnvelope[ChapterRosterOut]:
-    book = _book_or_404(session, book_id)
-    version = _version_or_400(session, book, book_version_id)
+    _, version = _book_version_or_400(session, book_id, book_version_id)
     chapter = _chapter_or_400(session, version, chapter_id)
     return DataEnvelope(
         data=get_roster(session, version, chapter),
@@ -348,8 +339,7 @@ def confirm_character_roster_route(
 ) -> DataEnvelope[ChapterRosterOut]:
     factory = request.app.state.session_factory
     with transaction(factory) as session:
-        book = _book_or_404(session, book_id)
-        version = _version_or_400(session, book, payload.book_version_id)
+        _, version = _book_version_or_400(session, book_id, payload.book_version_id)
         chapter = _chapter_or_400(session, version, chapter_id)
         roster = confirm_roster(session, version=version, chapter=chapter, payload=payload)
     return DataEnvelope(data=roster, request_id=current_request_id(request))

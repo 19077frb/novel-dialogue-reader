@@ -23,7 +23,7 @@ from ..domain.documents import (
     ContentNodeOut,
     ContentResponse,
 )
-from ..domain.enums import ErrorCode
+from ..domain.enums import ContentNodeType, ErrorCode
 from ..json_values import json_object
 from ..storage.models import Book, BookVersion, Chapter, ContentNode
 from ..storage.paths import resolve_within
@@ -159,38 +159,25 @@ def list_books(
 
 
 def list_chapters(session: Session, version_id: str) -> list[ChapterOut]:
-    rows = list(
-        session.execute(
-            select(Chapter).where(Chapter.book_version_id == version_id).order_by(Chapter.ordinal)
-        ).scalars()
-    )
-    return [
-        ChapterOut(
-            id=row.id,
-            ordinal=row.ordinal,
-            title=row.title,
-            start_cp=row.start_cp,
-            end_cp=row.end_cp,
-            source_href=row.source_href,
-            dialogue_processed=bool(row.dialogue_processed),
-            processing_status_override=row.processing_status_override,
+    stmt = (
+        select(
+            Chapter.id, Chapter.ordinal, Chapter.title, Chapter.start_cp, Chapter.end_cp,
+            Chapter.source_href, Chapter.dialogue_processed, Chapter.processing_status_override,
         )
-        for row in rows
-    ]
+        .where(Chapter.book_version_id == version_id)
+        .order_by(Chapter.ordinal)
+    )
+    return [ChapterOut.model_validate(row) for row in session.execute(stmt).mappings()]
 
 
 def processed_chapter_ids(session: Session, version_id: str) -> set[str]:
     """直接读取章节持久状态；旧任务只在数据库迁移时做一次性回填。"""
 
-    return {
-        row.id
-        for row in session.execute(
-            select(Chapter).where(
-                Chapter.book_version_id == version_id,
-                Chapter.dialogue_processed.is_(True),
-            )
-        ).scalars()
-    }
+    stmt = select(Chapter.id).where(
+        Chapter.book_version_id == version_id,
+        Chapter.dialogue_processed.is_(True),
+    )
+    return set(session.scalars(stmt))
 
 
 # canonical 文本按文件身份（路径 + mtime + 大小）做进程内缓存：导出/估算会反复读取。
@@ -228,10 +215,6 @@ def load_canonical_text(settings: Settings, version: BookVersion) -> str:
         while len(_cached_texts) > _TEXT_CACHE_LIMIT:
             _cached_texts.popitem(last=False)
     return text
-
-
-def _load_payload(tree_json: str | None) -> dict[str, object]:
-    return json_object(tree_json)
 
 
 def content_nodes(
@@ -297,7 +280,11 @@ def content_nodes(
     # 返回该范围内的零长度节点（图片/分隔符），而不是报错。
 
     stmt = (
-        select(ContentNode, Chapter)
+        select(
+            ContentNode.id, ContentNode.node_id, ContentNode.node_type, ContentNode.ordinal,
+            ContentNode.start_cp, ContentNode.end_cp, ContentNode.tree_json,
+            ContentNode.chapter_id, Chapter.ordinal.label("chapter_ordinal"),
+        )
         .join(Chapter, ContentNode.chapter_id == Chapter.id)
         .where(Chapter.book_version_id == version.id)
         .where(ContentNode.start_cp >= range_start)
@@ -312,37 +299,33 @@ def content_nodes(
             tuple_(ContentNode.start_cp, Chapter.ordinal, ContentNode.ordinal, ContentNode.id)
             > seek
         )
-    rows = list(session.execute(stmt))
+    rows = session.execute(stmt).all()
     has_more = len(rows) > limit
     rows = rows[:limit]
 
     text = load_canonical_text(settings, version)
-    nodes = [
-        ContentNodeOut(
+    nodes = []
+    for node in rows:
+        fragment = text[node.start_cp : node.end_cp]
+        payload = {} if node.tree_json == "{}" else json_object(node.tree_json)
+        if node.node_type in (ContentNodeType.PARAGRAPH, ContentNodeType.HEADING):
+            # 新节点只保存附加信息；旧版本已经保存的字段原样返回。
+            payload.setdefault("text", fragment)
+        nodes.append(ContentNodeOut(
             node_id=node.node_id,
             node_type=node.node_type,
             ordinal=node.ordinal,
             start_cp=node.start_cp,
             end_cp=node.end_cp,
-            chapter_id=chapter_row.id,
-            chapter_ordinal=chapter_row.ordinal,
-            text=text[node.start_cp : node.end_cp],
-            payload=_load_payload(node.tree_json),
-        )
-        for node, chapter_row in rows
-    ]
-    next_cursor = (
-        encode_cursor(
-            [
-                rows[-1][0].start_cp,
-                rows[-1][1].ordinal,
-                rows[-1][0].ordinal,
-                rows[-1][0].id,
-            ]
-        )
-        if has_more and rows
-        else None
-    )
+            chapter_id=node.chapter_id,
+            chapter_ordinal=node.chapter_ordinal,
+            text=fragment,
+            payload=payload,
+        ))
+    next_cursor = None
+    if has_more and rows:
+        last = rows[-1]
+        next_cursor = encode_cursor([last.start_cp, last.chapter_ordinal, last.ordinal, last.id])
     return ContentResponse(
         book_id=book.id,
         book_version_id=version.id,

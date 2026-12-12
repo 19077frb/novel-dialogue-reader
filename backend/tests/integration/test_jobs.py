@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.corrections import create_fake_profile, import_sample
 from ndr.config import Settings
 from ndr.domain.enums import (
     AnnotationSource,
@@ -50,27 +51,11 @@ SAMPLE = (
 
 
 def _import(client: TestClient) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
+    return import_sample(client, SAMPLE)
 
 
 def _fake_profile(client: TestClient, name: str = "测试提供方") -> str:
-    response = client.post(
-        "/api/model-profiles",
-        json={
-            "name": name,
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": "fake-model",
-            "credential_mode": "none",
-        },
-    )
-    assert response.status_code == 201, response.text
-    return response.json()["data"]["id"]
+    return create_fake_profile(client, name=name)
 
 
 def _create_job(client: TestClient, book_id: str, profile_id: str, *, key: str, **overrides) -> dict:

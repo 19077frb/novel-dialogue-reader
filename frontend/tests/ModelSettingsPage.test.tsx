@@ -331,6 +331,39 @@ describe('ModelSettingsPage', () => {
     expect(screen.queryByTestId('thinking-enabled')).not.toBeInTheDocument()
   })
 
+  it('仅为官方 Flash 思考草稿补齐空白的上限和超时，保留其他参数并等待保存', async () => {
+    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([profile({
+      base_url: 'https://api.deepseek.com/v1/', model: 'deepseek-flash', params: { custom: 'keep' },
+    })])
+    renderWithProviders(<ModelSettingsPage />)
+    await savedAction('edit')
+    const offer = () => screen.queryByRole('button', { name: /填入输出上限/ })
+    const limit = screen.getByTestId('profile-max_tokens')
+    const timeout = screen.getByTestId('profile-timeout_seconds')
+    expect(limit).toHaveValue(null)
+    await userEvent.click(screen.getByRole('button', { name: '填入输出上限 32,000 和超时 300 秒' }))
+    expect(offer()).toBeNull()
+    expect(limit).toHaveValue(32000)
+    expect(timeout).toHaveValue(300)
+    await userEvent.clear(timeout)
+    await userEvent.type(timeout, '90')
+    await userEvent.clear(limit)
+    await userEvent.click(screen.getByRole('button', { name: '填入输出上限 32,000' }))
+    expect(JSON.parse((screen.getByTestId('profile-params') as HTMLTextAreaElement).value))
+      .toEqual({ custom: 'keep', max_tokens: 32000, timeout_seconds: 90 })
+    expect(profilesApi.updateProfile).not.toHaveBeenCalled()
+    expect(profilesApi.testConnection).not.toHaveBeenCalled()
+
+    await userEvent.clear(limit)
+    const mode = screen.getByTestId('profile-thinking-mode')
+    await userEvent.selectOptions(mode, 'disabled')
+    expect(offer()).toBeNull()
+    await userEvent.selectOptions(mode, 'enabled')
+    expect(offer()).toBeVisible()
+    await userEvent.type(screen.getByTestId('profile-base-url'), 'gateway')
+    expect(offer()).toBeNull()
+  })
+
   it('编辑时“保持不变”不发送密钥字段', async () => {
     vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([profile()])
     vi.mocked(profilesApi.updateProfile).mockResolvedValue(profile({ version: 2 }))

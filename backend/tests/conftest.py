@@ -8,10 +8,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
 from fixtures.database import initialize_test_database
+from ndr import application_settings
 from ndr.app import create_app
 from ndr.config import Settings
 from ndr.storage.engine import create_db_engine
 from ndr.storage.migrate import run_migrations
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolate_saved_settings(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """书库路径不会改变启动配置位置，普通用例也不能继承开发机保存的选项。"""
+    path = tmp_path_factory.mktemp("settings") / "application-settings.json"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(application_settings, "settings_path", lambda: path)
+        yield
 
 
 @pytest.fixture()
@@ -19,7 +29,10 @@ def tmp_settings(tmp_path: Path) -> Settings:
     """隔离的数据目录，避免测试触碰真实书库。"""
 
     # 测试绝不触碰真实的系统凭据库：显式使用会话凭据后端。
-    return Settings(data_dir=tmp_path / "data", credential_backend="session")
+    return Settings(
+        _env_file=None, data_dir=tmp_path / "data",
+        credential_backend="session", allow_fake_provider=False,
+    )
 
 
 @pytest.fixture()
@@ -33,7 +46,7 @@ def migrated_settings(tmp_settings: Settings, migrated_database_template: Path) 
 @pytest.fixture(scope="session")
 def migrated_database_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """One real migration per pytest process; clients never write to this database."""
-    settings = Settings(data_dir=tmp_path_factory.mktemp("migrated-template"),
+    settings = Settings(_env_file=None, data_dir=tmp_path_factory.mktemp("migrated-template"),
                         credential_backend="session")
     run_migrations(settings)
     return settings.database_path
@@ -70,18 +83,14 @@ def migrated_client(migrated_settings: Settings) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         yield test_client
 
+
 @pytest.fixture()
 def fake_provider_client(
-    tmp_path: Path, migrated_database_template: Path,
+    tmp_settings: Settings, migrated_database_template: Path,
 ) -> Iterator[TestClient]:
-    """显式启用 FakeProvider 的隔离客户端（仅测试用；不发任何网络请求）。"""
+    """只为当前客户端启用离线 FakeProvider，不改变其他夹具的配置。"""
 
-    settings = Settings(
-        data_dir=tmp_path / "data",
-        credential_backend="session",
-        allow_fake_provider=True,
-    )
+    settings = tmp_settings.model_copy(update={"allow_fake_provider": True})
     initialize_test_database(settings, migrated_database_template)
-    app = create_app(settings)
-    with TestClient(app) as test_client:
+    with TestClient(create_app(settings)) as test_client:
         yield test_client

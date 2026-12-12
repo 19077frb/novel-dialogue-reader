@@ -17,6 +17,7 @@ from ..evaluation.owner_constraints import ConstrainedOwnerProtocol
 from ..storage.cache import fingerprint
 from .expression_compiler import compile_expression_output
 from .original_evidence import REFERENCE_POLICY_VERSION, original_evidence_refs
+from .prompts.transport import expression_json
 
 FEEDBACK_VERSION = "identity-feedback-1"
 
@@ -116,18 +117,21 @@ def build_identity_feedback_messages(plan, task):
         "omitted_identity必须声明新的N；incorrect_association可指向已有C或有证据的新N。"
         "incorrect_pov只提出已有C候选，不修改目录或对白归属。"
         "没有有依据的身份问题时issues为空，proposal保持原提案不变。"
-        "证据只填已提供编号，不能将姓名、坐标、理由或候选本身当原文引用。\n" + _json(schema)
+        "证据只填已提供编号，不能将姓名、坐标、理由或候选本身当原文引用。\n"
+        + expression_json(task, schema, schema=True, sort_keys=True, allow_nan=False)
     )
     short = {stable: ref for ref, stable in task.references.items()}
     messages.append(
         {
             "role": "user",
-            "content": _json(
+            "content": expression_json(
+                task,
                 {
                     "primary_proposal": json.loads(plan.original_json),
                     "locked_targets": [short[q] for q in sorted(plan.locked_targets)],
                     "feedback_generation": 0,
-                }
+                },
+                sort_keys=True, allow_nan=False,
             ),
         }
     )

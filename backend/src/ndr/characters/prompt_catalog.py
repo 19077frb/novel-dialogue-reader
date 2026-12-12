@@ -4,13 +4,13 @@ from copy import deepcopy
 
 from ..context.budget import estimate_tokens
 
-IDENTITY_PROMPT_VERSION = "identity-prompt-compact-1"
+IDENTITY_PROMPT_VERSION = "identity-prompt-compact-2"
 MAX_RELATIONS = 6
 RELATION_TOKENS = 512
 
 
 def check_version(version):
-    if version not in (None, IDENTITY_PROMPT_VERSION):
+    if version not in (None, "identity-prompt-compact-1", IDENTITY_PROMPT_VERSION):
         raise ValueError("不支持的人物提示词版本，不能改变原任务输入继续调用")
 
 

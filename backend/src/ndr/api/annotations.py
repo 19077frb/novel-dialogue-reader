@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 
 from ..domain.annotations import AnnotationsResponse
 from ..domain.common import DataEnvelope
-from ..domain.enums import ErrorCode, ReadingMode
-from ..ingest.query import active_version, get_book_or_404
+from ..domain.enums import ReadingMode
+from ..ingest.query import active_book_version_or_409
 from ..scenes.projection import build_projection
 from .deps import get_session
 from .errors import ApiError, current_request_id
@@ -35,15 +35,7 @@ def annotations_route(
     visible_horizon_cp: int | None = Query(default=None, ge=0),
     session: Session = Depends(get_session),
 ) -> DataEnvelope[AnnotationsResponse]:
-    book = get_book_or_404(session, book_id)
-    version = active_version(session, book)
-    if version is None:
-        raise ApiError(
-            ErrorCode.NOT_FOUND,
-            "书籍还没有可用版本",
-            details={"book_id": book_id},
-            status_code=409,
-        )
+    book, version = active_book_version_or_409(session, book_id)
     resolved_end = version.canonical_length_cp if end_cp is None else end_cp
     if start_cp >= resolved_end or resolved_end > version.canonical_length_cp:
         raise ApiError.validation(

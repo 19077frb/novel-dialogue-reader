@@ -33,6 +33,23 @@ function BookCover({ src }: { src: string | null }) {
   </div>
 }
 
+function ReadingPosition({ book }: { book: BookOut }) {
+  const { active_version: version, read_position_cp: position } = book
+  const length = version?.canonical_length_cp ?? 0
+  const sameVersion = version && book.active_version_id === version.id && book.read_position_version_id === version.id
+  const chapter = sameVersion || !book.read_position_version_id ? book.last_read_chapter_title : null
+  const ratio = sameVersion && length > 0 && position >= 0 && position <= length ? position * 100 / length : null
+  const percent = ratio === null ? null : ratio > 0 && ratio < 1 ? '<1%' : `${Math.floor(ratio)}%`
+  return <div className="ndr-book-position">
+    <div>
+      <span>{chapter ? `最后读到 · ${chapter}` : percent ? '上次阅读位置' : '尚未记录阅读位置'}</span>
+      {percent && <strong>{percent}</strong>}
+    </div>
+    {percent && <progress aria-label={`《${book.title}》上次阅读位置`} aria-valuetext={percent}
+      value={position} max={length} />}
+  </div>
+}
+
 export function BookCard({ book, onDelete, deleting = false }: {
   book: BookOut
   onDelete?: (book: BookOut) => void
@@ -56,7 +73,7 @@ export function BookCard({ book, onDelete, deleting = false }: {
         </div>
       </CardHeader>
       <CardContent>
-      <p className="ndr-book-position">最后读到 · {book.last_read_chapter_title ?? '尚未记录'}</p>
+      <ReadingPosition book={book} />
       <details className="ndr-book-details"><summary>书籍信息</summary>
       <dl>
         <dt>正文长度</dt>
@@ -65,8 +82,6 @@ export function BookCard({ book, onDelete, deleting = false }: {
         <dd>
           {version ? (version.encoding === 'xml' ? 'XML（EPUB 文档自带）' : version.encoding) : '—'}
         </dd>
-        <dt>最后读到</dt>
-        <dd>{book.last_read_chapter_title ?? '尚未记录'}</dd>
         <dt>导入时间</dt>
         <dd>{new Date(book.created_at).toLocaleString('zh-CN')}</dd>
       </dl>

@@ -6,9 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from ndr.config import Settings
+from fixtures.corrections import import_sample
 from ndr.domain.enums import AnnotationSource, AnnotationStatus, QuoteKind
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     Annotation,
     Book,
@@ -49,15 +48,6 @@ AUTO_CLOSE_NESTED_SAMPLE = (
 )
 
 
-def _import(client: TestClient) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
-
-
 def _quotes(client: TestClient, book_id: str, **params) -> list[dict]:
     response = client.get(f"/api/books/{book_id}/quotes", params=params)
     assert response.status_code == 200, response.text
@@ -65,7 +55,7 @@ def _quotes(client: TestClient, book_id: str, **params) -> list[dict]:
 
 
 def test_import_produces_candidate_quotes(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     items = _quotes(migrated_client, data["book_id"])
 
     assert [item["delimited_text"] for item in items] == EXPECTED_QUOTES
@@ -86,7 +76,7 @@ def test_import_produces_candidate_quotes(migrated_client: TestClient) -> None:
 
 
 def test_quotes_can_be_filtered_by_chapter(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     book_id = data["book_id"]
     chapters = migrated_client.get(f"/api/books/{book_id}/chapters").json()["data"]
 
@@ -97,7 +87,7 @@ def test_quotes_can_be_filtered_by_chapter(migrated_client: TestClient) -> None:
 
 
 def test_quote_detail_includes_context_and_gap(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     items = _quotes(migrated_client, data["book_id"])
     second = items[1]
 
@@ -115,7 +105,7 @@ def test_quote_detail_includes_context_and_gap(migrated_client: TestClient) -> N
 
 
 def test_gaps_list_contains_narration(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     response = migrated_client.get(f"/api/books/{data['book_id']}/gaps")
     assert response.status_code == 200
     gaps = response.json()["data"]["items"]
@@ -126,7 +116,7 @@ def test_gaps_list_contains_narration(migrated_client: TestClient) -> None:
 
 
 def test_locate_maps_code_points_to_chapter_and_node(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     book_id = data["book_id"]
     items = _quotes(migrated_client, book_id)
     quote = items[0]
@@ -152,7 +142,7 @@ def test_locate_maps_code_points_to_chapter_and_node(migrated_client: TestClient
 
 
 def test_rescan_is_idempotent(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     book_id = data["book_id"]
     before = _quotes(migrated_client, book_id)
 
@@ -171,135 +161,96 @@ def test_rescan_is_idempotent(migrated_client: TestClient) -> None:
     assert job["state"] == "COMPLETED"
 
 
-def test_rescan_preserves_user_labeling(
-    migrated_client: TestClient, migrated_settings: Settings
-) -> None:
-    data = _import(migrated_client)
-    book_id = data["book_id"]
-    quote_id = _quotes(migrated_client, book_id)[0]["quote_id"]
+@pytest.mark.parametrize("endpoint", ["quotes/scan", "quote-normalizations/refresh"])
+def test_rescanning_keeps_quote_ids_and_user_lock(migrated_client: TestClient, endpoint: str) -> None:
+    book_id = import_sample(migrated_client, SAMPLE)["book_id"]
+    before = [item["quote_id"] for item in _quotes(migrated_client, book_id)]
+    factory = migrated_client.app.state.session_factory
+    with transaction(factory) as session:
+        session.add(Annotation(
+            quote_id=before[0],
+            kind=QuoteKind.SPEECH,
+            status=AnnotationStatus.USER_CONFIRMED,
+            source=AnnotationSource.USER,
+            user_locked=True,
+        ))
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            session.add(
-                Annotation(
-                    quote_id=quote_id,
-                    kind=QuoteKind.SPEECH,
-                    status=AnnotationStatus.USER_CONFIRMED,
-                    source=AnnotationSource.USER,
-                    user_locked=True,
-                )
-            )
-    finally:
-        engine.dispose()
-
-    response = migrated_client.post(f"/api/books/{book_id}/quotes/scan")
+    response = migrated_client.post(f"/api/books/{book_id}/{endpoint}")
     assert response.status_code == 202, response.text
-    assert [item["quote_id"] for item in _quotes(migrated_client, book_id)] == [
-        item["quote_id"] for item in _quotes(migrated_client, book_id)
-    ]
-
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            annotation = session.execute(
-                select(Annotation).where(Annotation.quote_id == quote_id)
-            ).scalar_one()
-            assert annotation.status is AnnotationStatus.USER_CONFIRMED
-            assert annotation.user_locked is True
-    finally:
-        engine.dispose()
+    if endpoint == "quote-normalizations/refresh":
+        assert response.json()["data"]["active"] == 0
+    assert [item["quote_id"] for item in _quotes(migrated_client, book_id)] == before
+    with transaction(factory) as session:
+        annotation = session.scalars(select(Annotation).where(Annotation.quote_id == before[0])).one()
+        assert annotation.status is AnnotationStatus.USER_CONFIRMED
+        assert annotation.user_locked is True
 
 
 def test_refresh_reparents_existing_candidate_without_dropping_labeling(
     migrated_client: TestClient,
-    migrated_settings: Settings,
 ) -> None:
-    response = migrated_client.post(
-        "/api/books/import",
-        files={
-            "file": (
-                "auto-close-nested.txt",
-                AUTO_CLOSE_NESTED_SAMPLE.encode("utf-8"),
-                "text/plain",
-            )
-        },
-    )
-    assert response.status_code == 202, response.text
-    imported = response.json()["data"]
+    imported = import_sample(migrated_client, AUTO_CLOSE_NESTED_SAMPLE, filename="auto-close-nested.txt")
     book_id = imported["book_id"]
     version_id = imported["book_version_id"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            for row in session.execute(
-                select(QuoteNormalization).where(
-                    QuoteNormalization.book_version_id == version_id
-                )
-            ).scalars():
-                session.delete(row)
-
-        response = migrated_client.post(f"/api/books/{book_id}/quotes/scan")
-        assert response.status_code == 202, response.text
-        child_before = next(
-            quote
-            for quote in _quotes(migrated_client, book_id)
-            if quote["delimiter"] == "paren_fullwidth"
-        )
-        assert child_before["parent_quote_id"] is None
-
-        with transaction(factory) as session:
-            session.add(
-                Annotation(
-                    quote_id=child_before["quote_id"],
-                    kind=QuoteKind.OTHER,
-                    status=AnnotationStatus.USER_CONFIRMED,
-                    source=AnnotationSource.USER,
-                    user_locked=True,
-                )
+    with transaction(migrated_client.app.state.session_factory) as session:
+        for row in session.execute(
+            select(QuoteNormalization).where(
+                QuoteNormalization.book_version_id == version_id
             )
+        ).scalars():
+            session.delete(row)
 
-        response = migrated_client.post(
-            f"/api/books/{book_id}/quote-normalizations/refresh"
-        )
-        assert response.status_code == 202, response.text
-        assert response.json()["data"]["created"] == 1
+    response = migrated_client.post(f"/api/books/{book_id}/quotes/scan")
+    assert response.status_code == 202, response.text
+    child_before = next(
+        quote
+        for quote in _quotes(migrated_client, book_id)
+        if quote["delimiter"] == "paren_fullwidth"
+    )
+    assert child_before["parent_quote_id"] is None
 
-        items = _quotes(migrated_client, book_id)
-        child_after = next(
-            quote for quote in items if quote["quote_id"] == child_before["quote_id"]
+    with transaction(migrated_client.app.state.session_factory) as session:
+        session.add(
+            Annotation(
+                quote_id=child_before["quote_id"],
+                kind=QuoteKind.OTHER,
+                status=AnnotationStatus.USER_CONFIRMED,
+                source=AnnotationSource.USER,
+                user_locked=True,
+            )
         )
-        assert child_after["parent_quote_id"] is not None
-        parent = next(
-            quote
-            for quote in items
-            if quote["quote_id"] == child_after["parent_quote_id"]
-        )
-        assert parent["normalized"] is True
 
-        with transaction(factory) as session:
-            annotation = session.execute(
-                select(Annotation).where(
-                    Annotation.quote_id == child_before["quote_id"]
-                )
-            ).scalar_one()
-            assert annotation.status is AnnotationStatus.USER_CONFIRMED
-            assert annotation.user_locked is True
-    finally:
-        engine.dispose()
+    response = migrated_client.post(
+        f"/api/books/{book_id}/quote-normalizations/refresh"
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["data"]["created"] == 1
+
+    items = _quotes(migrated_client, book_id)
+    child_after = next(
+        quote for quote in items if quote["quote_id"] == child_before["quote_id"]
+    )
+    assert child_after["parent_quote_id"] is not None
+    parent = next(
+        quote
+        for quote in items
+        if quote["quote_id"] == child_after["parent_quote_id"]
+    )
+    assert parent["normalized"] is True
+
+    with transaction(migrated_client.app.state.session_factory) as session:
+        annotation = session.execute(
+            select(Annotation).where(
+                Annotation.quote_id == child_before["quote_id"]
+            )
+        ).scalar_one()
+        assert annotation.status is AnnotationStatus.USER_CONFIRMED
+        assert annotation.user_locked is True
 
 
 def test_import_applies_and_exposes_quote_normalization(migrated_client: TestClient) -> None:
-    response = migrated_client.post(
-        "/api/books/import",
-        files={"file": ("auto-close.txt", AUTO_CLOSE_SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    book_id = response.json()["data"]["book_id"]
+    book_id = import_sample(migrated_client, AUTO_CLOSE_SAMPLE, filename="auto-close.txt")["book_id"]
 
     normalizations = migrated_client.get(
         f"/api/books/{book_id}/quote-normalizations"
@@ -331,11 +282,7 @@ def test_import_applies_and_exposes_quote_normalization(migrated_client: TestCli
 def test_user_can_move_quote_normalization_and_rescan(
     migrated_client: TestClient,
 ) -> None:
-    response = migrated_client.post(
-        "/api/books/import",
-        files={"file": ("auto-close-edit.txt", AUTO_CLOSE_SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    book_id = response.json()["data"]["book_id"]
+    book_id = import_sample(migrated_client, AUTO_CLOSE_SAMPLE, filename="auto-close-edit.txt")["book_id"]
     row = migrated_client.get(
         f"/api/books/{book_id}/quote-normalizations"
     ).json()["data"][0]
@@ -365,11 +312,7 @@ def test_user_can_move_quote_normalization_and_rescan(
 def test_user_cannot_move_quote_normalization_across_paragraph(
     migrated_client: TestClient,
 ) -> None:
-    response = migrated_client.post(
-        "/api/books/import",
-        files={"file": ("auto-close-edit.txt", AUTO_CLOSE_SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    book_id = response.json()["data"]["book_id"]
+    book_id = import_sample(migrated_client, AUTO_CLOSE_SAMPLE, filename="auto-close-edit.txt")["book_id"]
     row = migrated_client.get(
         f"/api/books/{book_id}/quote-normalizations"
     ).json()["data"][0]
@@ -383,65 +326,16 @@ def test_user_cannot_move_quote_normalization_across_paragraph(
     assert updated.json()["error"]["message"] == "闭合点必须在开引号所在段落内"
 
 
-def test_quote_normalization_refresh_preserves_user_labeling(
-    migrated_client: TestClient,
-    migrated_settings: Settings,
-) -> None:
-    data = _import(migrated_client)
-    book_id = data["book_id"]
-    quote_id = _quotes(migrated_client, book_id)[0]["quote_id"]
-
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            session.add(
-                Annotation(
-                    quote_id=quote_id,
-                    kind=QuoteKind.SPEECH,
-                    status=AnnotationStatus.USER_CONFIRMED,
-                    source=AnnotationSource.USER,
-                    user_locked=True,
-                )
-            )
-    finally:
-        engine.dispose()
-
-    response = migrated_client.post(
-        f"/api/books/{book_id}/quote-normalizations/refresh"
-    )
-
-    assert response.status_code == 202, response.text
-    assert response.json()["data"]["active"] == 0
-    assert _quotes(migrated_client, book_id)
-
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            annotation = session.execute(
-                select(Annotation).where(Annotation.quote_id == quote_id)
-            ).scalar_one()
-            assert annotation.status is AnnotationStatus.USER_CONFIRMED
-    finally:
-        engine.dispose()
-
-
 def test_scanning_creates_no_annotations_or_scenes(
-    migrated_client: TestClient, migrated_settings: Settings
+    migrated_client: TestClient
 ) -> None:
-    _import(migrated_client)
+    import_sample(migrated_client, SAMPLE)
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            assert session.execute(select(func.count(Annotation.id))).scalar_one() == 0
-            assert session.execute(select(func.count(Scene.id))).scalar_one() == 0
-            assert session.execute(select(func.count(SpeakerGroup.id))).scalar_one() == 0
-            assert session.execute(select(func.count(Quote.id))).scalar_one() == len(EXPECTED_QUOTES)
-    finally:
-        engine.dispose()
+    with transaction(migrated_client.app.state.session_factory) as session:
+        assert session.execute(select(func.count(Annotation.id))).scalar_one() == 0
+        assert session.execute(select(func.count(Scene.id))).scalar_one() == 0
+        assert session.execute(select(func.count(SpeakerGroup.id))).scalar_one() == 0
+        assert session.execute(select(func.count(Quote.id))).scalar_one() == len(EXPECTED_QUOTES)
 
 
 def test_quotes_of_unknown_book_return_contract_error(migrated_client: TestClient) -> None:
@@ -453,14 +347,14 @@ def test_quotes_of_unknown_book_return_contract_error(migrated_client: TestClien
     assert detail.status_code == 404
 
 
-@pytest.mark.parametrize("endpoint", ["quotes", "review-items"])
+@pytest.mark.parametrize("endpoint", ["quotes", "review-items", "annotations", "chapters", "content"])
 @pytest.mark.parametrize("book_state", ["missing", "no-active-version", "missing-version"])
 def test_book_read_endpoints_require_an_available_version(
     migrated_client: TestClient, endpoint: str, book_state: str,
 ) -> None:
     book_id = "missing-book"
     if book_state != "missing":
-        book_id = _import(migrated_client)["book_id"]
+        book_id = import_sample(migrated_client, SAMPLE)["book_id"]
         with transaction(migrated_client.app.state.session_factory) as session:
             book = session.get(Book, book_id)
             assert book is not None

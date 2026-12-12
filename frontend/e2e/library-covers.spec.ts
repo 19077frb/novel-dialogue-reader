@@ -18,6 +18,7 @@ test('EPUB 封面随导入显示，刷新保留，图片失败回到占位并可
   const source = await cover.getAttribute('src')
   expect(source).toMatch(/\/api\/books\/[^/]+\/resources\//)
   await page.reload()
+  await card.scrollIntoViewIfNeeded()
   await expect(cover).toHaveAttribute('src', source!)
   await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
 
@@ -38,11 +39,13 @@ test('EPUB 封面随导入显示，刷新保留，图片失败回到占位并可
   const imageRoute = new URL(source!, page.url()).href
   await page.route(imageRoute, route => route.fulfill({ status: 404, body: '' }))
   await page.reload()
+  await card.scrollIntoViewIfNeeded()
   await expect(card.locator('.ndr-book-cover svg')).toBeVisible()
   await expect(cover).toHaveCount(0)
   await expect(card.getByRole('link', { name: '开始阅读' })).toBeEnabled()
   await page.unroute(imageRoute)
   await page.reload()
+  await card.scrollIntoViewIfNeeded()
   await expect(cover).toBeVisible()
   await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
   await card.getByRole('link', { name: '开始阅读' }).click()

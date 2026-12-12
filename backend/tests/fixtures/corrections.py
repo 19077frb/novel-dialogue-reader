@@ -36,10 +36,10 @@ SAMPLE = (
 CHAPTER_TWO_CP = SAMPLE.index("第二章 名字")
 
 
-def import_sample(client: TestClient, sample: str = SAMPLE) -> dict:
+def import_sample(client: TestClient, sample: str = SAMPLE, *, filename: str = "sample.txt") -> dict:
     response = client.post(
         "/api/books/import",
-        files={"file": ("sample.txt", sample.encode("utf-8"), "text/plain")},
+        files={"file": (filename, sample.encode("utf-8"), "text/plain")},
     )
     assert response.status_code == 202, response.text
     return response.json()["data"]
@@ -58,7 +58,7 @@ def create_fake_profile(
             "credential_mode": "none",
         },
     )
-    assert response.status_code in {200, 201}, response.text
+    assert response.status_code == 201, response.text
     return response.json()["data"]["id"]
 
 

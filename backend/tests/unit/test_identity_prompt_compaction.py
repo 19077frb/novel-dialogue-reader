@@ -14,6 +14,9 @@ from ndr.characters.prompt_catalog import (
     compact_catalog,
 )
 from ndr.context.budget import estimate_tokens
+from ndr.llm.prompts import build_labeling_messages, build_roster_messages
+from ndr.llm.prompts.transport import compact_schema
+from ndr.scenes.runner import _messages_for
 from ndr.storage.cache import fingerprint
 from unit.test_production_expression_task import fixture
 
@@ -88,3 +91,70 @@ def test_new_transport_preserves_local_profiles_and_initial_visibility():
 def test_unknown_prompt_version_is_rejected():
     with pytest.raises(ValueError):
         check_version("unknown")
+
+
+def test_schema_titles_are_display_only_and_real_title_fields_survive():
+    schema = {"title": "Display", "properties": {"title": {"title": "Title", "type": "string"}},
+              "const": {"title": "literal"}, "default": {"title": "default"}, "required": ["title"]}
+    assert compact_schema(schema) == {
+        "properties": {"title": {"type": "string"}}, "const": {"title": "literal"},
+        "default": {"title": "default"}, "required": ["title"],
+    }
+    assert schema["properties"]["title"]["title"] == "Title"
+
+
+@pytest.mark.parametrize("roster", [True, False])
+def test_prompt_schema_retains_constraints_examples_and_source(roster):
+    def message(compact):
+        if roster:
+            return build_roster_messages(chapter_title="标题", chapter_lines=["「你好」"],
+                                         existing_characters=[], sourced=True, compact=compact)
+        return build_labeling_messages(context_lines=["「你好」"], target_ids=["Q1"], compact=compact)
+
+    old, new = message(False), message(True)
+    original = old[1]["content"]
+    if roster:
+        schema = json.loads(original.split("\n", 1)[1].split("\n\n", 1)[0])["output_schema"]
+    else:
+        schema = json.loads(original.split("输出 schema（JSON Schema）：\n", 1)[1].split("\n\n", 1)[0])
+    full, short = (json.dumps(s, ensure_ascii=False, separators=(",", ":"))
+                   for s in (schema, compact_schema(schema)))
+    assert len(short) < len(full)
+    assert new[1]["content"] == original.replace(full, short)
+
+
+def test_catalog_sharing_keeps_same_names_different_sources_and_unmatched_descriptions():
+    pov = dict(character_id="a", name="店员", description="书店", source="user")
+    other = {**pov, "character_id": "b"}
+    friend = dict(character_id="c", name="阿河", description="邻居", source="model")
+    conflicting = {**friend, "source": "user", "relations": [{"value": "店主的朋友"}]}
+    ambiguous = dict(name="店员", description="书店")
+    revised = dict(name="阿河", description="旧资料")
+    msg = build_labeling_messages(
+        context_lines=[], target_ids=[], confirmed_characters=[pov, friend],
+        book_characters=[pov, other, conflicting], pov_character=pov, compact=True,
+        known_characters=[ambiguous, revised, dict(name="阿河", description="邻居")],
+    )[1]["content"]
+    task = json.loads(msg.split("\n", 1)[1].split("\n\n", 1)[0])
+    assert task["known_book_characters"] == [other, conflicting]
+    assert task["confirmed_chapter_characters"] == [pov, friend]
+    assert task["known_chapter_characters"] == [ambiguous, revised]
+    assert task["pov_character"] == {"character_id": "a", "name": "店员"}
+    assert "character_id" in task["catalog_rule"]
+
+
+def test_production_messages_share_only_projected_profiles_and_keep_old_transport():
+    _, _, window, state = fixture()
+    window.fragment_ids = [f.fragment_id for f in window.fragments]
+    state.confirmed_characters = list(state.book_characters)
+    state.pov_character_id = state.confirmed_characters[0].character_id
+
+    def message(version):
+        state.identity_prompt_version = version
+        return _messages_for(window=window, state=state, locked_summary=None)[1]["content"]
+
+    old = message("identity-prompt-compact-1")
+    new = message(IDENTITY_PROMPT_VERSION)
+    assert old.count("新说明") == 4 and new.count("新说明") == 1
+    assert "未来姓名" not in new and "未来说明" not in new
+    assert message("identity-prompt-compact-1") == old

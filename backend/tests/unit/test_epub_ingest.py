@@ -81,6 +81,7 @@ def test_ruby_keeps_base_text_and_excludes_reading() -> None:
 
     ruby_node = next(node for node in parsed.nodes if "ruby" in node.tree_json)
     payload = json.loads(ruby_node.tree_json)
+    assert "text" not in payload
     annotation = payload["ruby"][0]
     assert annotation["base"] == "漢"
     assert annotation["rt"] == "かん"

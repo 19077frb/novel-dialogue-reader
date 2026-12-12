@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
+
+from sqlalchemy import event
 
 from ndr.config import Settings
 from ndr.storage.migrate import run_migrations
@@ -23,3 +25,17 @@ def initialize_test_database(settings: Settings, template: Path) -> None:
         closing(sqlite3.connect(settings.database_path)) as destination,
     ):
         source.backup(destination)
+
+
+@contextmanager
+def counted_queries(engine):
+    statements = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)

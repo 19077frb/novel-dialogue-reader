@@ -317,6 +317,9 @@ def test_actual_partial_repair_keeps_separate_receipts_and_identity_sources(migr
     assert progress["proposal_diagnostics"]["unresolved_groups"] == []
     assert runs[1]["archive"]["request"]["roster_repair_protocol"] == "roster-repair-1"
     repair_messages = runs[1]["archive"]["request"]["messages"]
+    repair_data = json.loads(repair_messages[1]["content"].split("\n", 1)[1].split("\n\n", 1)[0])
+    assert "title" not in repair_data["output_schema"]
+    assert repair_data["output_schema"]["required"] == ["schema_version", "repairs"]
     assert "schema_version必须为roster-repair-1" in repair_messages[0]["content"]
     assert "schema_version=1.1" not in repair_messages[0]["content"]
     assert "林舟说" in repair_messages[1]["content"] and "陆欣说" in repair_messages[1]["content"]

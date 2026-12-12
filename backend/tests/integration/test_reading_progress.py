@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from fixtures.corrections import import_sample
+
 SAMPLE = (
     "第一章 雨夜\n"
     "「雨停了。」少女合上伞。\n"
@@ -13,17 +15,8 @@ SAMPLE = (
 )
 
 
-def _import(client: TestClient) -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", SAMPLE.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202
-    return response.json()["data"]
-
-
 def test_save_and_read_back_progress(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     book_id = data["book_id"]
 
     response = migrated_client.put(
@@ -48,7 +41,7 @@ def test_save_and_read_back_progress(migrated_client: TestClient) -> None:
 
 
 def test_stale_expected_version_returns_409(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     book_id = data["book_id"]
     body = {
         "book_version_id": data["book_version_id"],
@@ -64,7 +57,7 @@ def test_stale_expected_version_returns_409(migrated_client: TestClient) -> None
 
 
 def test_progress_rejects_foreign_version_and_out_of_range(migrated_client: TestClient) -> None:
-    first = _import(migrated_client)
+    first = import_sample(migrated_client, SAMPLE)
     second = migrated_client.post(
         "/api/books/import",
         files={"file": ("other.txt", SAMPLE.replace("雨停了", "风停了").encode("utf-8"), "text/plain")},
@@ -100,7 +93,7 @@ def test_progress_on_unknown_book_returns_404(migrated_client: TestClient) -> No
 
 
 def test_progress_does_not_create_jobs_or_annotations(migrated_client: TestClient) -> None:
-    data = _import(migrated_client)
+    data = import_sample(migrated_client, SAMPLE)
     book_id = data["book_id"]
     job_id = data["job_id"]
 

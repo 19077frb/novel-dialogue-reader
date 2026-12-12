@@ -29,6 +29,22 @@ describe('BookCard cover', () => {
     expect(screen.getByText('最后读到 · 第一章 晴天')).toBeVisible()
   })
 
+  it.each([[0, '0%'], [1, '<1%'], [125, '62%'], [199, '99%'], [200, '100%']] as const)(
+    'marks saved character position %i in the current version as %s', (position, label) => {
+      render(<BookCard book={{ ...book, active_version: { ...book.active_version!, canonical_length_cp: 200 },
+        read_position_cp: position, read_position_version_id: 'v1' }} />, { wrapper: MemoryRouter })
+      expect(screen.getByRole('progressbar', { name: /上次阅读位置/ })).toHaveAttribute('value', String(position))
+      expect(screen.getByText(label)).toBeVisible()
+    })
+
+  it.each([['old', 20], ['v1', 0], [null, 20], ['v1', 1]] as const)(
+    'omits invalid percentages for version %s and length %i', (version, length) => {
+      render(<BookCard book={{ ...book, active_version: { ...book.active_version!, canonical_length_cp: length },
+        read_position_cp: 2, read_position_version_id: version }} />, { wrapper: MemoryRouter })
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+      if (version === 'old') expect(screen.queryByText(/第一章 晴天/)).not.toBeInTheDocument()
+    })
+
   it.each(['TXT', 'EPUB'] as const)('shows the book icon for %s without a cover', format => {
     render(<BookCard book={{ ...book, format, active_version: { ...book.active_version!, cover_resource_id: null } }} />, { wrapper: MemoryRouter })
     expect(screen.queryByTestId('book-cover-image')).not.toBeInTheDocument()

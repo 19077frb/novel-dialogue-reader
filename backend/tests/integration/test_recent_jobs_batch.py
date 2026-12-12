@@ -3,34 +3,20 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import Request
-from sqlalchemy import event, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from fixtures.database import counted_queries
 from ndr.api.jobs import recent_jobs_route
 from ndr.domain.enums import InferenceRunState, JobKind, JobState
 from ndr.ingest.service import import_txt
 from ndr.jobs import local_finalization
 from ndr.jobs.service import job_detail, job_details
 from ndr.storage.models import InferenceRun, Job, JobWindow
-
-
-@contextmanager
-def counted_queries(engine):
-    statements = []
-
-    def capture(conn, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
-
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
-        yield statements
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
 
 
 def seed_jobs(session, settings, count):

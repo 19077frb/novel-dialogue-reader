@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from dataclasses import dataclass
 
@@ -199,9 +198,6 @@ def parse_txt(raw: bytes, *, encoding: str | None = None, title: str | None = No
         node_id = f"n{counter:05d}"
         node_id_of_line[index] = node_id
         node_type = ContentNodeType.HEADING if line.heading else ContentNodeType.PARAGRAPH
-        payload: dict[str, object] = {"text": line.text}
-        if node_type is ContentNodeType.HEADING:
-            payload["level"] = 1
         nodes.append(
             ParsedNode(
                 chapter_ordinal=chapter_ordinal,
@@ -210,7 +206,7 @@ def parse_txt(raw: bytes, *, encoding: str | None = None, title: str | None = No
                 ordinal=counter,
                 start_cp=line.canonical_start_cp,
                 end_cp=line.canonical_text_end_cp,
-                tree_json=json.dumps(payload, ensure_ascii=False),
+                tree_json='{"level": 1}' if node_type is ContentNodeType.HEADING else "{}",
             )
         )
 

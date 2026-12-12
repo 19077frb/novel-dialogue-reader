@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from ..llm.prompts.transport import expression_json
 from .expression_owner import ExplicitOwnerProtocol
 
 VERSION = "explicit-owner-null-field-constraints-3"
@@ -55,7 +56,7 @@ class ConstrainedOwnerProtocol(ExplicitOwnerProtocol):
                 "人物原话来源不明仍可判quotation，character=null时basis=insufficient、evidence=[]；"
                 "术语、标题和注释等非人物文本判other，不要求人物。\n"
             )
-            + json.dumps(self.schema, ensure_ascii=False)
+            + expression_json(task, self.schema, schema=True)
         )
         if any(p.get("identity_records") for p in getattr(task, "effective_profiles", ())):
             self.system += (

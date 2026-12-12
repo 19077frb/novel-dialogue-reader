@@ -138,6 +138,8 @@ def test_f04_epub_ruby_image_and_cross_node_quote(migrated_client: TestClient) -
 
     # ruby：基底文字留在正文，注音与 rp 括号不重复进入 canonical 文本
     ruby_node = next(node for node in nodes if "漢" in node["text"])
+    assert ruby_node["payload"]["text"] == ruby_node["text"]
+    assert ruby_node["payload"]["ruby"][0]["rt"] == "かん"
     assert "かん" not in ruby_node["text"]
     assert "(" not in ruby_node["text"]
     located = _locate(migrated_client, book_id, ruby_node["start_cp"], ruby_node["end_cp"])
@@ -145,6 +147,7 @@ def test_f04_epub_ruby_image_and_cross_node_quote(migrated_client: TestClient) -
 
     # 插图成为 image 节点并登记资源
     image = next(node for node in nodes if node["node_type"] == "image")
+    assert "text" not in image["payload"]
     assert image["payload"]["resource_id"].startswith("r")
 
     # 脚本与样式不渲染：既没有节点文本，也没有可执行内容
