@@ -640,7 +640,6 @@ export default function ReaderPage() {
         quoteId={selectedQuote?.quoteId ?? null}
         reviewItemId={selectedQuote?.reviewItemId ?? null}
         onClose={() => setSelectedQuote(null)}
-        onCorrected={() => void pending.refetch()}
       />
     </div>
   )

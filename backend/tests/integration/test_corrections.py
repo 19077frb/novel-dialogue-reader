@@ -816,6 +816,7 @@ def test_gap_merge_marks_moved_quotes_for_review_and_preserves_undo(
     moved = set(split_data["affected_quote_ids"])
     right_id = split_data["opened_scene_id"]
     assert moved and right_id != left_id
+    original = {qid: _annotation_state(migrated_settings, qid)["speaker_id"] for qid in moved}
 
     response = client.post(f"/api/gaps/{gap['gap_id']}/corrections", json={"decision": decision})
     assert response.status_code == 201, response.text
@@ -848,6 +849,78 @@ def test_gap_merge_marks_moved_quotes_for_review_and_preserves_undo(
     assert undone.status_code == 201, undone.text
     assert undone.json()["data"]["restored"]["proposed_decision"] == "BREAK"
     assert set(undone.json()["data"]["affected_quote_ids"]) == moved
+    assert _scene_state(migrated_settings, left_id)["end_cp"] == gap["start_cp"]
+    assert _scene_state(migrated_settings, right_id)["status"] == "OPEN"
+    for qid, speaker in original.items():
+        state = _annotation_state(migrated_settings, qid)
+        assert (state["scene_id"], state["speaker_id"]) == (right_id, speaker)
+
+
+def test_gap_cannot_reach_past_its_neighbors_or_replace_a_later_edit(
+    fake_provider_client: TestClient, migrated_settings: Settings,
+) -> None:
+    client = fake_provider_client
+    book_id = _prepare(client, migrated_settings)["book_id"]
+    items = {row["quote_id"]: row for row in annotations_of(client, book_id)["items"]}
+    gaps = client.get(f"/api/books/{book_id}/gaps").json()["data"]["items"]
+    earlier, boundary = [
+        g for g in gaps
+        if g["left_quote_id"] in items and g["right_quote_id"] in items
+        and items[g["left_quote_id"]]["scene_id"] == items[g["right_quote_id"]]["scene_id"]
+    ][:2]
+
+    def decide(gap, decision):
+        response = client.post(f"/api/gaps/{gap['gap_id']}/corrections", json={"decision": decision})
+        assert response.status_code == 201, response.text
+        return response.json()["data"]
+
+    split = decide(boundary, "BREAK")
+    assert split["opened_scene_id"]
+    assert decide(earlier, "CONTINUE")["affected_quote_ids"] == []
+    qid = boundary["right_quote_id"]
+    assert _annotation_state(migrated_settings, qid)["scene_id"] == split["opened_scene_id"]
+    assert client.post(f"/api/quotes/{qid}/corrections", json={"action": "mark_unknown"}).status_code == 201
+    response = client.post(f"/api/corrections/{split['correction_id']}/undo")
+    assert response.status_code == 409
+    assert _annotation_state(migrated_settings, qid)["user_locked"]
+
+
+def test_boundary_reuses_one_group_preserves_display_history_and_manual_lock(
+    fake_provider_client: TestClient, migrated_settings: Settings,
+) -> None:
+    from ndr.storage.history import share_history
+
+    client = fake_provider_client
+    book_id = _prepare(client, migrated_settings)["book_id"]
+    gap = client.get(f"/api/books/{book_id}/gaps").json()["data"]["items"][0]
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        anchor = session.scalar(select(Annotation).where(Annotation.quote_id == gap["right_quote_id"]))
+        original = session.get(SpeakerGroup, anchor.speaker_id)
+        original.canonical_name = "小雨"
+        original.description = "同班同学"
+        share_history(original, [{"visible_from_cp": 50, "name": "小雨"}])
+        history = original.presentation_history_json
+        siblings = list(session.scalars(select(Annotation).where(
+            Annotation.scene_id == anchor.scene_id,
+            Annotation.quote_id.not_in([anchor.quote_id, gap["left_quote_id"]]),
+        )))
+        sibling = siblings[0]
+        sibling.speaker_id = anchor.speaker_id
+        anchor.user_locked = True
+        anchor.stale = False
+        sibling_id = sibling.quote_id
+        old_group = anchor.speaker_id
+    split = client.post(f"/api/gaps/{gap['gap_id']}/corrections", json={"decision": "BREAK"})
+    assert split.status_code == 201
+    assert gap["right_quote_id"] not in split.json()["data"]["stale_quote_ids"]
+    locked = _annotation_state(migrated_settings, gap["right_quote_id"])
+    assert locked["user_locked"] and not locked["stale"]
+    assert locked["speaker_id"] != old_group
+    assert _annotation_state(migrated_settings, sibling_id)["speaker_id"] == locked["speaker_id"]
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        copied = session.get(SpeakerGroup, locked["speaker_id"])
+        assert copied.canonical_name == "小雨" and copied.description == "同班同学"
+        assert copied.presentation_history_json == history
 
 
 def test_gap_correction_uncertain_keeps_boundary_in_review_queue(
@@ -874,6 +947,33 @@ def test_gap_correction_uncertain_keeps_boundary_in_review_queue(
     )
     assert resolved.status_code == 201, resolved.text
     assert payload["created_review_item_ids"][0] in resolved.json()["data"]["resolved_review_item_ids"]
+
+
+def test_review_boundary_after_200_is_in_right_chapter_and_uses_live_decision(
+    fake_provider_client: TestClient,
+) -> None:
+    client = fake_provider_client
+    raw = ("第一章\n" + "「甲」雨。\n" * 204 + "第二章\n「乙」").encode()
+    book = client.post("/api/books/import", files={"file": ("rain.txt", raw)}).json()["data"]
+    path = f"/api/books/{book['book_id']}"
+    chapters = client.get(f"{path}/chapters").json()["data"]
+    page = client.get(f"{path}/gaps", params={"limit": 200}).json()["data"]
+    boundary = client.get(f"{path}/gaps", params={"cursor": page["next_cursor"]}).json()["data"]["items"][-1]
+    uri = f"/api/gaps/{boundary['gap_id']}/corrections"
+    client.post(uri, json={"decision": "UNCERTAIN"}).raise_for_status()
+    queue = f"{path}/review-items"
+    filtered = client.get(queue, params={"chapter_id": chapters[0]["id"]}).json()["data"]
+    assert filtered["items"] == [] and filtered["counts"]["targets_total"] == 1
+    [item] = client.get(queue, params={"chapter_id": chapters[-1]["id"]}).json()["data"]["items"]
+    assert item["chapter_id"] == chapters[-1]["id"]
+    assert item["target_text"] == boundary["narration"]
+    detail_path = f"/api/review-items/{item['id']}"
+    detail = client.get(detail_path).json()["data"]
+    assert detail["context_after"].startswith("「乙」")
+    assert detail["gap_decision"] == "UNCERTAIN" and detail["left_scene_version"] is None
+    client.post(uri, json={"decision": "BREAK", "expected_decision": "UNCERTAIN"}).raise_for_status()
+    assert client.post(uri, json={"decision": "UPDATE", "expected_decision": "UNCERTAIN"}).status_code == 409
+    assert client.get(detail_path).json()["data"]["gap_decision"] == "BREAK"
 
 
 def test_recheck_creates_bounded_job_and_does_not_call_model_at_creation(

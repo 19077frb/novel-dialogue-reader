@@ -5,11 +5,12 @@ import { TriangleAlert } from 'lucide-react'
  * - 上下文/候选证据只读；「展开更多原文」不调用模型，「局部复核」是显式的付费操作。
  * - 更正/撤销/延后都不调用模型；提交旧版本会得到 409，这里提示冲突并刷新为最新状态。
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useId, useRef, useState } from 'react'
 
 import { ApiError } from '../api/client'
 import { fetchQuoteDetail } from '../api/books'
+import { useRefreshReviews } from '../hooks/useBookQueries'
 import {
   deferReviewItem,
   fetchReviewItemDetail,
@@ -33,16 +34,14 @@ export interface QuoteDetailDrawerProps {
   quoteId: string | null
   reviewItemId?: string | null
   onClose: () => void
-  onCorrected?: () => void
 }
 
 export function QuoteDetailDrawer({
   quoteId,
   reviewItemId = null,
   onClose,
-  onCorrected,
 }: QuoteDetailDrawerProps) {
-  const queryClient = useQueryClient()
+  const refreshAll = useRefreshReviews()
   const [contextWindowCp, setContextWindowCp] = useState(CONTEXT_STEPS[0])
   const [notice, setNotice] = useState<string | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
@@ -100,18 +99,10 @@ export function QuoteDetailDrawer({
     enabled: Boolean(reviewItemId),
   })
 
-  const refreshAll = () => {
-    void queryClient.invalidateQueries({ queryKey: ['review-items'] })
-    void queryClient.invalidateQueries({ queryKey: ['quote-detail'] })
-    void queryClient.invalidateQueries({ queryKey: ['annotations'] })
-    onCorrected?.()
-  }
-
   const handleConflict = (err: unknown): boolean => {
     if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
       setErrorText('这条对白已被其它操作更新：已为你刷新为最新版本，请重新确认。')
-      void queryClient.invalidateQueries({ queryKey: ['quote-detail'] })
-      void queryClient.invalidateQueries({ queryKey: ['review-items'] })
+      refreshAll()
       return true
     }
     return false
@@ -168,8 +159,11 @@ export function QuoteDetailDrawer({
   })
 
   const gapDecision = useMutation({
-    mutationFn: (decision: GapDecision) =>
-      submitGapCorrection(detail.data?.gap_before?.gap_id as string, { decision }),
+    mutationFn: (decision: GapDecision) => {
+      const gap = detail.data?.gap_before
+      if (!gap) throw new Error('未找到相邻的场景边界，请重新打开对白。')
+      return submitGapCorrection(gap.gap_id, { decision, expectedDecision: gap.decision })
+    },
     onSuccess: (payload) => {
       setNotice(
         `场景间隔已确认（${gapDecisionLabel(payload.decision)}）：影响 ${(payload.affected_quote_ids ?? []).length} 条引语。`,

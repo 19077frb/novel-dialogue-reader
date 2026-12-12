@@ -7,10 +7,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from ..domain.enums import (
@@ -70,30 +70,25 @@ def apply_snapshot(annotation: Annotation, snapshot: Mapping[str, Any]) -> None:
 
 
 def write_annotation_history(
-    session: Session,
-    annotation: Annotation,
-    *,
-    correction_id: str | None = None,
-    run_id: str | None = None,
-) -> AnnotationHistory | None:
-    """在改动当前投影之前保存旧快照；同一 revision 只写一次。"""
-
-    existing = session.execute(
-        select(AnnotationHistory).where(
-            AnnotationHistory.annotation_id == annotation.id,
-            AnnotationHistory.revision == annotation.version,
+    session: Session, annotations: Iterable[Annotation], *, correction_id: str,
+) -> None:
+    """成批冻结当前投影。已有相同版本时保留首份历史及其原始来源。"""
+    rows = [
+        {
+            "annotation_id": row.id,
+            "revision": row.version,
+            "snapshot_json": json.dumps(
+                annotation_snapshot(row), ensure_ascii=False, separators=(",", ":"),
+            ),
+            "visible_from_cp": row.visible_from_cp,
+            "correction_id": correction_id,
+        }
+        for row in annotations
+    ]
+    if rows:
+        session.execute(
+            insert(AnnotationHistory.__table__).on_conflict_do_nothing(
+                index_elements=["annotation_id", "revision"],
+            ),
+            rows,
         )
-    ).scalar_one_or_none()
-    if existing is not None:
-        return existing
-    row = AnnotationHistory(
-        annotation_id=annotation.id,
-        revision=annotation.version,
-        snapshot_json=json.dumps(annotation_snapshot(annotation), ensure_ascii=False),
-        visible_from_cp=annotation.visible_from_cp,
-        run_id=run_id,
-        correction_id=correction_id,
-    )
-    session.add(row)
-    session.flush()
-    return row

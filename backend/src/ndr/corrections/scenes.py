@@ -10,23 +10,15 @@ Gap 更正会改变场景边界：BREAK 之后的引语要移入新场景，CONT
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
+from itertools import count
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..domain.enums import SceneStatus
+from ..storage.base import new_id
 from ..storage.models import Annotation, Quote, Scene, SceneMembership, SpeakerGroup
-
-
-@dataclass
-class SceneMoveResult:
-    affected_quote_ids: list[str] = field(default_factory=list)
-    created_group_ids: list[str] = field(default_factory=list)
-    emptied_group_ids: list[str] = field(default_factory=list)
-    previous_speaker_map: dict[str, str | None] = field(default_factory=dict)
-    new_speaker_map: dict[str, str | None] = field(default_factory=dict)
 
 
 def ensure_scene_for_quote(session: Session, *, book_version_id: str, quote: Quote) -> Scene:
@@ -58,126 +50,86 @@ def ensure_scene_for_quote(session: Session, *, book_version_id: str, quote: Quo
     return created
 
 
+def _available_labels(session: Session, scene_id: str) -> Iterator[str]:
+    used = set(session.scalars(
+        select(SpeakerGroup.display_label).where(SpeakerGroup.scene_id == scene_id)
+    ))
+    return (f"S{i}" for i in count(1) if f"S{i}" not in used)
+
+
 def next_display_label(session: Session, scene_id: str) -> str:
-    used = {
-        row.display_label
-        for row in session.execute(
-            select(SpeakerGroup).where(SpeakerGroup.scene_id == scene_id)
-        ).scalars()
-    }
-    index = 1
-    while f"S{index}" in used:
-        index += 1
-    return f"S{index}"
+    return next(_available_labels(session, scene_id))
 
 
 def quote_order(session: Session, quote_ids: list[str]) -> list[str]:
     """按原文位置排序的 quote_id（场景编号依赖首次发言顺序）。"""
+    return list(session.scalars(
+        select(Quote.id).where(Quote.id.in_(quote_ids)).order_by(Quote.start_cp, Quote.id)
+    ))
 
-    rows = list(session.execute(select(Quote).where(Quote.id.in_(quote_ids or [""]))).scalars())
-    return [row.id for row in sorted(rows, key=lambda item: (item.start_cp, item.id))]
+
+def _copy_groups(
+    session: Session, scene: Scene, rows: list[Annotation],
+) -> dict[str, str]:
+    """按首次发言顺序，每个原组只建一个新组。不同组不按显示名称归并。"""
+    ids = {row.speaker_id for row in rows if row.speaker_id}
+    sources = {g.id: g for g in session.scalars(
+        select(SpeakerGroup).where(SpeakerGroup.id.in_(ids))
+    )}
+    labels = _available_labels(session, scene.id)
+    copied: dict[str, str] = {}
+    for row in rows:
+        if not row.speaker_id or row.speaker_id in copied:
+            continue
+        old = sources[row.speaker_id]
+        new = SpeakerGroup(
+            id=new_id(), scene_id=scene.id, first_quote_id=row.quote_id,
+            display_label=next(labels), evidence_refs_json=old.evidence_refs_json,
+            canonical_name=old.canonical_name, description=old.description,
+            character_id=old.character_id,
+            presentation_baseline_id=old.presentation_baseline_id,
+            _presentation_history_json=old._presentation_history_json,
+        )
+        session.add(new)
+        copied[old.id] = new.id
+    session.flush()
+    return copied
 
 
 def move_annotations_to_scene(
-    session: Session,
-    *,
-    scene: Scene,
-    quote_ids: list[str],
+    session: Session, *, scene: Scene, rows: list[Annotation],
     speaker_map: Mapping[str, str | None] | None = None,
-    stale: bool = True,
-) -> SceneMoveResult:
-    """把 quote_ids 的标注移入 `scene`。
-
-    - 未给 `speaker_map`（正向操作）：按首次发言顺序在目标场景内重建分组。
-    - 给了 `speaker_map`（撤销）：按 quote_id 精确还原 speaker_id，不重新编号。
-    """
-
-    result = SceneMoveResult()
-    ordered = quote_order(session, quote_ids)
-    annotations = {
-        row.quote_id: row
-        for row in session.execute(
-            select(Annotation).where(Annotation.quote_id.in_(ordered or [""]))
-        ).scalars()
-    }
-
-    # 正向：旧分组 → 目标场景内的新分组（已在目标场景的同名分组直接沿用）
-    group_mapping: dict[str, str] = {}
-    if speaker_map is None:
-        for quote_id in ordered:
-            annotation = annotations.get(quote_id)
-            if annotation is None or annotation.speaker_id is None:
-                continue
-            previous = session.get(SpeakerGroup, annotation.speaker_id)
-            if previous is not None and previous.scene_id == scene.id:
-                group_mapping[annotation.speaker_id] = annotation.speaker_id
-                continue
-            created = SpeakerGroup(
-                scene_id=scene.id,
-                first_quote_id=quote_id,
-                display_label=next_display_label(session, scene.id),
-                evidence_refs_json=previous.evidence_refs_json if previous else "[]",
-            )
-            session.add(created)
-            session.flush()
-            group_mapping[annotation.speaker_id] = created.id
-            result.created_group_ids.append(created.id)
-
-    def resolve(quote_id: str, current: str | None) -> str | None:
-        if speaker_map is not None:
-            return speaker_map.get(quote_id, current)
-        if current is None:
-            return None
-        return group_mapping.get(current, current)
-
-    for quote_id in ordered:
-        annotation = annotations.get(quote_id)
-        if annotation is None:
-            continue
-        old_scene = annotation.scene_id
-        old_speaker = annotation.speaker_id
-        result.previous_speaker_map[quote_id] = old_speaker
-        new_speaker = resolve(quote_id, old_speaker)
-        annotation.scene_id = scene.id
-        annotation.speaker_id = new_speaker
-        if stale:
-            annotation.stale = True
-        annotation.version = int(annotation.version) + 1
-        result.new_speaker_map[quote_id] = new_speaker
-        result.affected_quote_ids.append(quote_id)
-        if old_scene and old_scene != scene.id:
-            _close_membership(session, quote_id=quote_id, scene_id=old_scene)
-        ensure_membership(session, quote_id=quote_id, scene_id=scene.id, revision=scene.version)
-
-    # 目标场景内不再被任何标注引用的分组（历史保留，只是不再出现在图例里）
-    remaining = {
-        row.speaker_id
-        for row in session.execute(
-            select(Annotation).where(Annotation.scene_id == scene.id)
-        ).scalars()
-        if row.speaker_id
-    }
-    candidates: set[str] = set(group_mapping.values())
-    if speaker_map is not None:
-        candidates.update(value for value in speaker_map.values() if value)
-    for group_id in sorted(candidates):
-        if group_id not in remaining:
-            result.emptied_group_ids.append(group_id)
-    session.flush()
-    return result
-
-
-def _close_membership(session: Session, *, quote_id: str, scene_id: str) -> None:
-    row = session.execute(
-        select(SceneMembership).where(
-            SceneMembership.quote_id == quote_id,
-            SceneMembership.scene_id == scene_id,
+) -> list[str]:
+    """正向按原文顺序复制组，撤销按原 ID 复原组。只追加成员历史。"""
+    copied = _copy_groups(session, scene, rows) if speaker_map is None else {}
+    changing = [row for row in rows if row.scene_id != scene.id]
+    memberships = {
+        (m.quote_id, m.scene_id): m
+        for m in session.scalars(select(SceneMembership).where(
+            SceneMembership.quote_id.in_([row.quote_id for row in changing]),
             SceneMembership.valid_to_revision.is_(None),
-        )
-    ).scalar_one_or_none()
-    if row is not None:
-        scene = session.get(Scene, scene_id)
-        row.valid_to_revision = int(scene.version) if scene is not None else 1
+        ))
+    }
+    versions = dict(session.execute(
+        select(Scene.id, Scene.version).where(Scene.id.in_({row.scene_id for row in changing}))
+    ).all())
+    for row in changing:
+        previous = memberships.get((row.quote_id, row.scene_id))
+        if previous:
+            previous.valid_to_revision = versions[row.scene_id]
+        if (row.quote_id, scene.id) not in memberships:
+            session.add(SceneMembership(
+                quote_id=row.quote_id, scene_id=scene.id, valid_from_revision=scene.version,
+            ))
+    for row in rows:
+        row.scene_id = scene.id
+        if speaker_map is not None:
+            row.speaker_id = speaker_map[row.quote_id]
+        elif row.speaker_id:
+            row.speaker_id = copied[row.speaker_id]
+        row.version += 1
+    session.flush()
+    return list(copied.values())
 
 
 def ensure_membership(session: Session, *, quote_id: str, scene_id: str, revision: int) -> None:

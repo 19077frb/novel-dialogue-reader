@@ -45,6 +45,7 @@ from ..domain.enums import (
 from ..json_values import load_json
 from ..storage.models import (
     Annotation,
+    AnnotationHistory,
     Correction,
     Gap,
     Quote,
@@ -274,7 +275,7 @@ def apply_quote_correction(
         )
         session.add(correction)
         session.flush()
-        write_annotation_history(session, annotation, correction_id=correction.id)
+        write_annotation_history(session, [annotation], correction_id=correction.id)
         reuse_group_id = _apply_quote_action(
             session,
             annotation=annotation,
@@ -341,169 +342,103 @@ class GapCorrectionOutcome:
     created_review_item_ids: list[str] = field(default_factory=list)
 
 
-def annotations_by_position(
-    session: Session, *, book_version_id: str, start_cp: int | None = None, descending: bool = False
-) -> list[Annotation]:
-    stmt = (
-        select(Annotation)
-        .join(Quote, Annotation.quote_id == Quote.id)
-        .where(Quote.book_version_id == book_version_id, Annotation.scene_id.is_not(None))
-    )
-    if start_cp is not None:
-        stmt = stmt.where(
-            Quote.start_cp >= start_cp if not descending else Quote.start_cp < start_cp
+def _gap_scenes(session: Session, gap: Gap) -> tuple[Scene | None, Scene | None]:
+    """边界只关联左右两条外层引语。未标注的一侧不能用远处场景代替。"""
+    pair = dict(session.execute(
+        select(Annotation.quote_id, Scene)
+        .join(Scene, Scene.id == Annotation.scene_id)
+        .where(
+            Annotation.quote_id.in_([gap.left_quote_id, gap.right_quote_id]),
+            Scene.book_version_id == gap.book_version_id,
         )
-    stmt = stmt.order_by(Quote.start_cp.desc() if descending else Quote.start_cp)
-    return list(session.execute(stmt).scalars())
+    ).all())
+    return pair.get(gap.left_quote_id), pair.get(gap.right_quote_id)
 
 
 def apply_gap_correction(
     session: Session, *, gap: Gap, payload: GapCorrectionIn
 ) -> GapCorrectionOutcome:
-    """用户确认 Gap 的 CONTINUE/UPDATE/BREAK/UNCERTAIN，并返回场景修订影响。
-
-    - BREAK：关闭左侧场景，把 gap 之后仍属于它的引语移入新场景（按新场景重新编号）。
-    - CONTINUE/UPDATE：若右侧被模型切到了别的场景，合并回左侧场景（被合并场景标记为已关闭）。
-    - UNCERTAIN：不做结构调整，只把边界问题留在待确认队列里。
-    """
-
-    previous = gap.proposed_decision
     outcome = GapCorrectionOutcome(
-        gap_id=gap.id, decision=payload.decision, previous_decision=previous
+        gap_id=gap.id, decision=payload.decision, previous_decision=gap.proposed_decision,
     )
-
-    left_scene: Scene | None = None
-    for annotation in annotations_by_position(
-        session, book_version_id=gap.book_version_id, start_cp=gap.start_cp, descending=True
-    ):
-        if annotation.scene_id:
-            left_scene = session.get(Scene, annotation.scene_id)
-            break
-    if payload.expected_scene_version is not None and left_scene is not None:
-        check_version(left_scene, payload.expected_scene_version)
-
-    movable: list[Annotation] = []
-    if left_scene is not None:
-        movable = [
-            row
-            for row in annotations_by_position(
-                session, book_version_id=gap.book_version_id, start_cp=gap.start_cp
-            )
-            if row.scene_id == left_scene.id
-        ]
+    if (payload.expected_decision is not None
+            and payload.expected_decision is not gap.proposed_decision):
+        raise _gap_conflict(gap)
+    left, right = _gap_scenes(session, gap)
+    if left is not None:
+        check_version(left, payload.expected_scene_version)
+    elif payload.expected_scene_version is not None:
+        raise _gap_conflict(gap)
 
     before = {
-        "proposed_decision": previous.value,
-        "scene_id": left_scene.id if left_scene is not None else None,
-        "scene_version": left_scene.version if left_scene is not None else None,
-        "speaker_map": {row.quote_id: row.speaker_id for row in movable},
+        "proposed_decision": gap.proposed_decision.value,
+        "scene_id": left.id if left else None,
+        "scene_version": left.version if left else None,
     }
+    after: dict[str, Any] = {"proposed_decision": payload.decision.value}
     correction = Correction(
         target_type=CorrectionTargetType.GAP,
         target_id=gap.id,
         action=CorrectionAction.SET_GAP_DECISION,
-        before_json=json.dumps(before, ensure_ascii=False),
-        after_json="{}",
         expected_version=payload.expected_scene_version,
-        applied_version=None,
     )
     session.add(correction)
     session.flush()
     outcome.correction_id = correction.id
-    after: dict[str, Any] = {"proposed_decision": payload.decision.value}
-    move = None
-
-    if payload.decision is GapDecision.BREAK and left_scene is not None:
-        for annotation in movable:
-            write_annotation_history(session, annotation, correction_id=correction.id)
-        left_scene.status = SceneStatus.CLOSED
-        left_scene.end_cp = gap.start_cp
-        left_scene.version = int(left_scene.version) + 1
-        session.flush()
-        outcome.closed_scene_ids.append(left_scene.id)
-        if movable:
-            starts = [
-                quote.start_cp
-                for quote in session.execute(
-                    select(Quote).where(Quote.id.in_([row.quote_id for row in movable]))
-                ).scalars()
-            ]
-            new_scene = Scene(
-                book_version_id=gap.book_version_id,
-                start_cp=min(starts),
-                end_cp=None,
-                status=SceneStatus.OPEN,
-            )
-            session.add(new_scene)
-            session.flush()
-            move = move_annotations_to_scene(
-                session, scene=new_scene, quote_ids=[row.quote_id for row in movable]
-            )
-            outcome.affected_quote_ids = move.affected_quote_ids
-            outcome.opened_scene_id = new_scene.id
-            after.update(
-                {
-                    "opened_scene_id": new_scene.id,
-                    "moved_quote_ids": move.affected_quote_ids,
-                    "created_group_ids": move.created_group_ids,
-                }
-            )
-    elif payload.decision in {GapDecision.CONTINUE, GapDecision.UPDATE}:
-        right_scene: Scene | None = None
-        if left_scene is not None:
-            for annotation in annotations_by_position(
-                session, book_version_id=gap.book_version_id, start_cp=gap.start_cp
-            ):
-                if annotation.scene_id and annotation.scene_id != left_scene.id:
-                    right_scene = session.get(Scene, annotation.scene_id)
-                    break
-        if left_scene is not None and right_scene is not None:
-            right_annotations = list(
-                session.execute(
-                    select(Annotation).where(Annotation.scene_id == right_scene.id)
-                ).scalars()
-            )
-            for annotation in right_annotations:
-                write_annotation_history(session, annotation, correction_id=correction.id)
-            left_scene.status = SceneStatus.OPEN
-            left_scene.end_cp = None
-            left_scene.version = int(left_scene.version) + 1
-            right_scene.status = SceneStatus.CLOSED
-            right_scene.end_cp = right_scene.start_cp
-            right_scene.version = int(right_scene.version) + 1
-            session.flush()
-            move = move_annotations_to_scene(
-                session, scene=left_scene, quote_ids=[row.quote_id for row in right_annotations]
-            )
-            outcome.affected_quote_ids = move.affected_quote_ids
-            outcome.closed_scene_ids.append(right_scene.id)
-            after.update(
-                {
-                    "merged_scene_id": right_scene.id,
-                    "moved_quote_ids": move.affected_quote_ids,
-                    "created_group_ids": move.created_group_ids,
-                }
-            )
-
-    if move is not None:
-        impact = mark_stale(
-            session,
-            list(
-                session.execute(
-                    select(Annotation).where(
-                        Annotation.quote_id.in_(move.affected_quote_ids or [""])
-                    )
-                ).scalars()
-            ),
-            correction_id=correction.id,
+    split = payload.decision is GapDecision.BREAK and left is right
+    merge = payload.decision in {GapDecision.CONTINUE, GapDecision.UPDATE} and left is not right
+    if left and right and (split or merge):
+        # 按原文顺序只读取要移动的这一段。独立处理的范围可能留下重叠场景。
+        stmt = (
+            select(Annotation)
+            .join(Quote, Quote.id == Annotation.quote_id)
+            .where(Annotation.scene_id == right.id, Quote.book_version_id == gap.book_version_id)
+            .order_by(Quote.start_cp, Quote.id)
         )
+        if merge and session.scalar(
+            stmt.with_only_columns(Quote.id).select_from(Annotation)
+            .where(Quote.start_cp < gap.end_cp).limit(1)
+        ):
+            raise ApiError.validation("两侧场景范围交叠，请先核对相邻对白。")
+        moving = list(session.scalars(stmt.where(Quote.start_cp >= gap.end_cp)))
+        if not moving:
+            raise _gap_conflict(gap)
+        write_annotation_history(session, moving, correction_id=correction.id)
+        before.update(left_status=left.status.value, left_end=left.end_cp)
+        if split:
+            target = Scene(
+                book_version_id=gap.book_version_id, start_cp=gap.end_cp,
+                end_cp=left.end_cp, status=left.status,
+            )
+            session.add(target)
+            left.status = SceneStatus.CLOSED
+            left.end_cp = gap.start_cp
+            outcome.closed_scene_ids.append(left.id)
+            session.flush()
+            outcome.opened_scene_id = target.id
+            after.update(opened_scene_id=target.id, other_version=target.version)
+        else:
+            target = left
+            before.update(right_status=right.status.value, right_end=right.end_cp)
+            left.status, left.end_cp = right.status, right.end_cp
+            right.status = SceneStatus.CLOSED
+            right.end_cp = right.start_cp
+            right.version += 1
+            outcome.closed_scene_ids.append(right.id)
+            after.update(merged_scene_id=right.id, other_version=right.version)
+        left.version += 1
+        session.flush()
+        created = move_annotations_to_scene(session, scene=target, rows=moving)
+        outcome.affected_quote_ids = [row.quote_id for row in moving]
+        after.update(moved_quote_ids=outcome.affected_quote_ids, created_group_ids=created)
+        impact = mark_stale(session, moving, correction_id=correction.id)
         outcome.stale_quote_ids = impact.quote_ids
         outcome.stale_window_ids = impact.window_ids
 
     gap.proposed_decision = payload.decision
-    session.flush()
-    correction.after_json = json.dumps(after, ensure_ascii=False)
-    correction.applied_version = left_scene.version if left_scene is not None else None
+    correction.before_json = json.dumps(before, separators=(",", ":"))
+    correction.after_json = json.dumps(after, separators=(",", ":"))
+    correction.applied_version = left.version if left else None
 
     if payload.decision is GapDecision.UNCERTAIN:
         item = upsert_review_item(
@@ -556,13 +491,96 @@ def get_correction_or_404(session: Session, correction_id: str) -> Correction:
     return row
 
 
-def annotation_map(session: Session, quote_ids: list[str]) -> dict[str, Annotation]:
-    return {
-        row.quote_id: row
-        for row in session.execute(
-            select(Annotation).where(Annotation.quote_id.in_(quote_ids or [""]))
-        ).scalars()
-    }
+def _gap_conflict(gap: Gap) -> ApiError:
+    return ApiError(
+        ErrorCode.VERSION_CONFLICT,
+        "场景边界或相关对白已有变化，无法安全应用这次操作。请重新读取后核对。",
+        details={"gap_id": gap.id},
+        status_code=409,
+    )
+
+
+def _undo_gap(
+    session: Session, correction: Correction, before: dict, after: dict, outcome: UndoOutcome,
+) -> UndoOutcome:
+    gap = session.get(Gap, correction.target_id)
+    if gap is None:
+        raise ApiError.not_found("场景边界不存在，无法撤销", gap_id=correction.target_id)
+    latest = session.scalar(
+        select(Correction.id).where(
+            Correction.target_id == gap.id, Correction.target_type == CorrectionTargetType.GAP,
+        ).order_by(Correction.created_at.desc(), Correction.id.desc()).limit(1)
+    )
+    if (latest != correction.id or correction.action is CorrectionAction.UNDO
+            or gap.proposed_decision.value != after.get("proposed_decision")):
+        raise _gap_conflict(gap)
+    left = session.get(Scene, before["scene_id"]) if before.get("scene_id") else None
+    if left:
+        check_version(left, correction.applied_version)
+    moved = after.get("moved_quote_ids") or []
+    undo = Correction(
+        target_type=CorrectionTargetType.GAP, target_id=gap.id,
+        action=CorrectionAction.UNDO, expected_version=correction.applied_version,
+        before_json=correction.after_json,
+    )
+    session.add(undo)
+    session.flush()
+    if moved:
+        merged = after.get("merged_scene_id")
+        other = session.get(Scene, merged or after.get("opened_scene_id"))
+        if (not left or not other or other.book_version_id != gap.book_version_id
+                or left.book_version_id != gap.book_version_id):
+            raise _gap_conflict(gap)
+        # 旧合并缺失右场景原状态，不能假定它是开放场景。
+        if merged and "right_status" not in before:
+            raise _gap_conflict(gap)
+        check_version(other, after.get("other_version", 1))
+        source, target = (left, other) if merged else (other, left)
+        # 每句原组已在历史中。只接受恰为上一版且由这次操作写下的快照。
+        prior = session.execute(
+            select(Annotation, AnnotationHistory.snapshot_json)
+            .join(AnnotationHistory, AnnotationHistory.annotation_id == Annotation.id)
+            .where(
+                Annotation.quote_id.in_(moved), Annotation.scene_id == source.id,
+                AnnotationHistory.correction_id == correction.id,
+                AnnotationHistory.revision == Annotation.version - 1,
+            )
+        ).all()
+        if len(prior) != len(moved):
+            raise _gap_conflict(gap)
+        if not merged and session.scalar(
+            select(Annotation.id).where(
+                Annotation.scene_id == other.id, Annotation.quote_id.not_in(moved),
+            ).limit(1)
+        ):
+            raise _gap_conflict(gap)
+        speakers = {}
+        for row, raw in prior:
+            snapshot = load_json(raw, {})
+            if snapshot.get("scene_id") != target.id or "speaker_id" not in snapshot:
+                raise _gap_conflict(gap)
+            speakers[row.quote_id] = snapshot["speaker_id"]
+        rows = [row for row, _ in prior]
+        write_annotation_history(session, rows, correction_id=undo.id)
+        left.status = SceneStatus(before.get("left_status", SceneStatus.OPEN))
+        left.end_cp = before.get("left_end")
+        left.version += 1
+        other.status = SceneStatus(before["right_status"]) if merged else SceneStatus.CLOSED
+        other.end_cp = before["right_end"] if merged else other.start_cp
+        other.version += 1
+        session.flush()
+        move_annotations_to_scene(session, scene=target, rows=rows, speaker_map=speakers)
+        outcome.affected_quote_ids = moved
+
+    gap.proposed_decision = GapDecision(before["proposed_decision"])
+    undo.after_json = correction.before_json
+    undo.applied_version = left.version if left else None
+    correction.undone_by = undo.id
+    outcome.undo_correction_id = undo.id
+    outcome.restored = {"proposed_decision": gap.proposed_decision.value}
+    resolve_review_items(session, gap_id=gap.id, correction_id=undo.id)
+    session.flush()
+    return outcome
 
 
 def undo_correction(session: Session, *, correction: Correction) -> UndoOutcome:
@@ -619,7 +637,7 @@ def undo_correction(session: Session, *, correction: Correction) -> UndoOutcome:
         )
         session.add(undo_row)
         session.flush()
-        write_annotation_history(session, annotation, correction_id=undo_row.id)
+        write_annotation_history(session, [annotation], correction_id=undo_row.id)
         apply_snapshot(annotation, before)
         annotation.version = int(annotation.version) + 1
         session.flush()
@@ -634,81 +652,7 @@ def undo_correction(session: Session, *, correction: Correction) -> UndoOutcome:
         return outcome
 
     if correction.target_type is CorrectionTargetType.GAP:
-        gap = session.get(Gap, correction.target_id)
-        if gap is None:
-            raise ApiError.not_found("Gap 已不存在，无法撤销", gap_id=correction.target_id)
-        scene = session.get(Scene, before["scene_id"]) if before.get("scene_id") else None
-        if (
-            correction.applied_version is not None
-            and scene is not None
-            and scene.version != correction.applied_version
-        ):
-            raise VersionConflict(
-                entity="Scene",
-                target_id=scene.id,
-                expected=correction.applied_version,
-                current=scene.version,
-            )
-        moved = list(after.get("moved_quote_ids") or [])
-        opened_scene_id = after.get("opened_scene_id")
-        current = {
-            "proposed_decision": gap.proposed_decision.value,
-            "scene_id": before.get("scene_id"),
-            "scene_version": scene.version if scene is not None else None,
-            "speaker_map": {
-                quote_id: annotation.speaker_id
-                for quote_id, annotation in annotation_map(session, moved).items()
-            },
-        }
-        undo_row = Correction(
-            target_type=CorrectionTargetType.GAP,
-            target_id=correction.target_id,
-            action=CorrectionAction.UNDO,
-            before_json=json.dumps(current, ensure_ascii=False),
-            after_json="{}",
-            expected_version=correction.applied_version,
-            applied_version=None,
-        )
-        session.add(undo_row)
-        session.flush()
-        gap.proposed_decision = GapDecision(
-            before.get("proposed_decision", gap.proposed_decision.value)
-        )
-        if scene is not None and moved:
-            scene.status = SceneStatus.OPEN
-            scene.end_cp = None
-            scene.version = int(scene.version) + 1
-            if opened_scene_id:
-                opened = session.get(Scene, opened_scene_id)
-                if opened is not None:
-                    opened.status = SceneStatus.CLOSED
-                    opened.end_cp = opened.start_cp
-                    opened.version = int(opened.version) + 1
-            session.flush()
-            for annotation in annotation_map(session, moved).values():
-                write_annotation_history(session, annotation, correction_id=undo_row.id)
-            move = move_annotations_to_scene(
-                session,
-                scene=scene,
-                quote_ids=moved,
-                speaker_map=dict(before.get("speaker_map") or {}),
-                stale=False,
-            )
-            outcome.affected_quote_ids = move.affected_quote_ids
-        undo_row.after_json = json.dumps(
-            {
-                "proposed_decision": gap.proposed_decision.value,
-                "scene_version": scene.version if scene is not None else None,
-            },
-            ensure_ascii=False,
-        )
-        undo_row.applied_version = scene.version if scene is not None else None
-        correction.undone_by = undo_row.id
-        outcome.undo_correction_id = undo_row.id
-        outcome.restored = {"proposed_decision": gap.proposed_decision.value}
-        resolve_review_items(session, gap_id=gap.id, correction_id=undo_row.id)
-        session.flush()
-        return outcome
+        return _undo_gap(session, correction, before, after, outcome)
 
     # SCENE：merge / split 的撤销（按 quote_id 精确还原 speaker_id）
     scene = session.get(Scene, correction.target_id)
@@ -735,26 +679,23 @@ def undo_correction(session: Session, *, correction: Correction) -> UndoOutcome:
     )
     session.add(undo_row)
     session.flush()
-    for annotation in annotation_map(session, list(speaker_map)).values():
-        write_annotation_history(session, annotation, correction_id=undo_row.id)
-    move = move_annotations_to_scene(
-        session,
-        scene=scene,
-        quote_ids=list(speaker_map),
-        speaker_map=speaker_map,
-        stale=False,
-    )
+    rows = list(session.scalars(
+        select(Annotation).join(Quote, Quote.id == Annotation.quote_id)
+        .where(Annotation.quote_id.in_(speaker_map)).order_by(Quote.start_cp, Quote.id)
+    ))
+    write_annotation_history(session, rows, correction_id=undo_row.id)
+    move_annotations_to_scene(session, scene=scene, rows=rows, speaker_map=speaker_map)
     scene.version = int(scene.version) + 1
     session.flush()
     undo_row.after_json = json.dumps(
-        {"speaker_map": move.new_speaker_map, "scene_version": scene.version},
+        {"speaker_map": speaker_map, "scene_version": scene.version},
         ensure_ascii=False,
     )
     undo_row.applied_version = scene.version
     correction.undone_by = undo_row.id
     outcome.undo_correction_id = undo_row.id
-    outcome.restored = {"speaker_map": move.new_speaker_map}
-    outcome.affected_quote_ids = move.affected_quote_ids
+    outcome.restored = {"speaker_map": speaker_map}
+    outcome.affected_quote_ids = [row.quote_id for row in rows]
     session.flush()
     return outcome
 
