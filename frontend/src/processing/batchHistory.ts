@@ -1,5 +1,5 @@
 /** Display-only receipts; never used to dispatch or retry work. */
-import type { BatchProgressSnapshot, BatchTaskProgress } from '../components/BatchProcessor'
+import type { BatchProgressSnapshot, BatchTaskProgress } from './batchTypes'
 import { readJournal, writeJournal, removeJournal } from './journal'
 
 /** Derive the range status from the persisted outcomes after the stop flag clears. */

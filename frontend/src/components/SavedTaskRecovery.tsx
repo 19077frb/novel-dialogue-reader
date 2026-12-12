@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { fetchBooks, queryKeys } from '../api/books'
 import { restoreSavedSingles } from '../processing/singleWorkflow'
-import { restoreSavedBatches } from './BatchProcessor'
+import { restoreSavedBatches } from '../processing/batchWorkflow'
 import { ReadErrorNotice } from './ReadErrorNotice'
 import { pumpQueue } from '../processing/workQueue'
 

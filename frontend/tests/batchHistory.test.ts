@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest'
 import { saveBatchHistory, readBatchHistory, pruneBatchHistory } from '../src/processing/batchHistory'
-import type { BatchTaskProgress } from '../src/components/BatchProcessor'
+import type { BatchTaskProgress } from '../src/processing/batchTypes'
 
 beforeEach(() => localStorage.clear())
 it('freezes each range independently and never rewrites completed tasks as stopped', () => {

@@ -1,14 +1,14 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import * as books from '../src/api/books'
 import * as jobs from '../src/api/jobs'
-import * as batch from '../src/components/BatchProcessor'
+import * as batch from '../src/processing/batchWorkflow'
 import { autoMessage, notifyManualChapterStatus, resetAutomaticProcessing, scheduleAutomaticProcessing, stopAutomaticProcessing } from '../src/processing/autoProcessing'
 import { getProcessingPreferences } from '../src/processing/preferences'
 import { updateGeneralSettings } from '../src/settings/preferences'
 
 vi.mock('../src/api/books', () => ({ fetchChapters: vi.fn(), fetchProcessingStatus: vi.fn() }))
 vi.mock('../src/api/jobs', async importOriginal => ({ ...await importOriginal<typeof import('../src/api/jobs')>(), estimateRange: vi.fn() }))
-vi.mock('../src/components/BatchProcessor', () => ({ automaticChapterFilter: vi.fn(), automaticAllowance: vi.fn(), refreshAutomaticAllowance: vi.fn(), appendAutomaticProcessing: vi.fn(), canAppendAutomaticProcessing: vi.fn(), hasBatchWork: vi.fn(), hasUnresolvedChapterResult: vi.fn(), isBatchRunning: vi.fn(), stopAutomaticBatches: vi.fn(), runBatchProcessing: vi.fn() }))
+vi.mock('../src/processing/batchWorkflow', () => ({ automaticChapterFilter: vi.fn(), automaticAllowance: vi.fn(), refreshAutomaticAllowance: vi.fn(), appendAutomaticProcessing: vi.fn(), canAppendAutomaticProcessing: vi.fn(), hasBatchWork: vi.fn(), hasUnresolvedChapterResult: vi.fn(), isBatchRunning: vi.fn(), stopAutomaticBatches: vi.fn(), runBatchProcessing: vi.fn() }))
 const chapters = [0, 1, 2, 3].map(index => ({ id: `c${index}`, ordinal: index, title: `第${index}章`, start_cp: index * 100, end_cp: index * 100 + 100, dialogue_processed: index === 0 }))
 const preferences = { ...getProcessingPreferences(), profileId: 'p1', concurrency: 2, tokenLimit: null }
 beforeEach(() => {

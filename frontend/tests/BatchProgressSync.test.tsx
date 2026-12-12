@@ -1,7 +1,9 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { BatchProcessor, clearBatchProgress, useBatchAnnotationRevisions, useBatchCatalogRevision, useBatchChapterProgress } from '../src/components/BatchProcessor'
+import { BatchProcessor } from '../src/components/BatchProcessor'
+import { clearBatchProgress } from '../src/processing/batchWorkflow'
+import { useBatchAnnotationRevisions, useBatchCatalogRevision, useBatchChapterProgress } from '../src/processing/batchProgress'
 
 const bookId = 'progress-sync-book'
 const key = `ndr:tasks:v1:batch:${bookId}`

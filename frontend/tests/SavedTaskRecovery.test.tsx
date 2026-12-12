@@ -10,7 +10,7 @@ vi.mock(import('../src/api/books'), async original => ({
   queryKeys: (await original()).queryKeys,
   fetchBooks: mocks.books,
 }))
-vi.mock('../src/components/BatchProcessor', () => ({ restoreSavedBatches: mocks.batches }))
+vi.mock('../src/processing/batchWorkflow', () => ({ restoreSavedBatches: mocks.batches }))
 vi.mock('../src/processing/singleWorkflow', () => ({ restoreSavedSingles: mocks.singles }))
 
 beforeEach(() => { localStorage.clear(); vi.resetAllMocks() })

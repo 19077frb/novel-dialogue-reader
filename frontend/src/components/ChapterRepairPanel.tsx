@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { fetchChapters, fetchChapterRepairs, queryKeys, repairChapters } from '../api/books'
 import { ReadErrorNotice } from './ReadErrorNotice'
-import { isBatchRunning } from './BatchProcessor'
+import { isBatchRunning } from '../processing/batchWorkflow'
 
 export function ChapterRepairPanel({ bookId, bookVersionId }: { bookId: string; bookVersionId?: string | null }) {
   const client = useQueryClient()

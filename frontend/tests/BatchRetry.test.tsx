@@ -4,11 +4,19 @@ import * as books from '../src/api/books'
 import * as characters from '../src/api/characters'
 import * as jobs from '../src/api/jobs'
 import { ApiError } from '../src/api/client'
+import { getAdmissions } from '../src/processing/admissionStore'
+import type { BatchExecution } from '../src/processing/batchTypes'
+import { enqueueWork } from '../src/processing/workQueue'
 import { readBatchHistory } from '../src/processing/batchHistory'
-import { appendAutomaticProcessing, BatchRetryControls, canAppendAutomaticProcessing, cancelChapterProcessing, clearBatchProgress, hasBatchWork, requestBatchStop, retryBatchTask, retryChapterProcessing, runBatchProcessing, synchronizeManualChapterStatus, useBatchProgress } from '../src/components/BatchProcessor'
+import {
+  appendAutomaticProcessing, canAppendAutomaticProcessing, cancelChapterProcessing,
+  clearBatchProgress, hasBatchWork, requestBatchStop, restoreBatchProcessing, retryBatchTask,
+  retryChapterProcessing, runBatchProcessing, synchronizeManualChapterStatus,
+} from '../src/processing/batchWorkflow'
+import { BatchRetryControls } from '../src/components/BatchRetryControls'
+import { useBatchProgress } from '../src/processing/batchProgress'
 import { getProcessingPreferences, updateProcessingPreferences } from '../src/processing/preferences'
 import { updateGeneralSettings } from '../src/settings/preferences'
-import { restoreBatchProcessing } from '../src/components/BatchProcessor'
 import { readJournal, writeJournal } from '../src/processing/journal'
 import { clearServiceBlock, getServiceBlock } from '../src/processing/serviceGate'
 import { waitForJobCompletion } from '../src/processing/jobCompletion'
@@ -644,6 +652,42 @@ it('uses the reported total rather than double-counting input and output', async
     usage: { input_tokens: 7, output_tokens: 3, total_tokens: 12 } })
   await start()
   expect(usage).toHaveBeenLastCalledWith(32)
+})
+
+it('omits window previews and errors from the queue and execution snapshots', async () => {
+  const window = { window_id: 'w2', ordinal: 2, target_count: 1, estimated_tokens: 10, processing_status: 'failed' }
+  const detailed = { ...window, preview: 'preview text', last_error: 'diagnostics' }
+  const work = {
+    bookId: 'b1', bookVersionId: 'v1', requested: [chapter],
+    plans: [{ chapter, estimate: { ...estimate, windows: [detailed] } }],
+    preferences: { ...getProcessingPreferences(), profileId: 'p1' },
+  }
+  const id = await enqueueWork({ bookId: 'b1', versionId: 'v1', title: '第一章', keys: ['roster:c1', 'dialogue:c1:w2'],
+    payload: { type: 'batch', work } })
+  const admission = () => getAdmissions().find(item => item.id === id)
+  await waitFor(() => expect(admission()?.phase).toBe('completed'))
+  const payload = admission()!.payload
+  expect(payload.type === 'batch' && payload.work.plans[0].estimate.windows).toEqual([window])
+  const saved = readJournal<{ execution: BatchExecution }>('batch:b1')!.execution
+  expect(saved.plans[0].estimate.windows).toEqual([window])
+  expect(work.plans[0].estimate.windows[0].preview).toBe('preview text')
+})
+
+it.each([null, '  '])('stops both windows when the budget reminder is dismissed (%j)', async answer => {
+  const prompt = vi.spyOn(window, 'prompt').mockReturnValue(answer)
+  try {
+    await runBatchProcessing({
+      bookId: 'b1', bookVersionId: 'v1', requested: [chapter], initialSpent: 800,
+      plans: [{ chapter, estimate, reuseRoster: true }],
+      preferences: { ...getProcessingPreferences(), profileId: 'p1', concurrency: 2, tokenLimit: 1000 },
+    })
+    expect(prompt).toHaveBeenCalledOnce()
+    expect(jobs.createJob).not.toHaveBeenCalled()
+    expect(readJournal('batch:b1')).toMatchObject({
+      spent: 800, totalSpent: 800, requests: {},
+      snapshot: { running: false, interrupted: true, message: '已在额度接近上限时停止' },
+    })
+  } finally { prompt.mockRestore() }
 })
 
 it('refreshes allowance without erasing cumulative usage and preserves it for retries', async () => {

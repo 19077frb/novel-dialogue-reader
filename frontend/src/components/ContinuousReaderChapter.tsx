@@ -3,7 +3,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { annotationKeys, fetchAnnotations } from '../api/annotations'
 import { fetchContent } from '../api/books'
 import type { ChapterOut, ReadingMode } from '../api/types'
-import { useBatchAnnotationRevisions } from './BatchProcessor'
+import { useBatchAnnotationRevisions } from '../processing/batchProgress'
 import { DocumentRenderer } from './DocumentRenderer'
 import { ReadErrorNotice } from './ReadErrorNotice'
 

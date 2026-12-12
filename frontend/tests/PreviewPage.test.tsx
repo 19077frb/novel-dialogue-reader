@@ -18,7 +18,8 @@ import type {
   QuoteNormalizationOut,
   QuoteNormalizationRefreshOut,
 } from '../src/api/types'
-import { requestBatchStop, type BatchProgressSnapshot } from '../src/components/BatchProcessor'
+import { requestBatchStop } from '../src/processing/batchWorkflow'
+import type { BatchProgressSnapshot } from '../src/processing/batchTypes'
 import { readJournal } from '../src/processing/journal'
 import PreviewPage from '../src/pages/PreviewPage'
 import PreprocessingPage from '../src/pages/PreprocessingPage'
