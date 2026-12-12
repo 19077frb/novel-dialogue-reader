@@ -46,7 +46,7 @@ export function BookmarkList({ bookId, activeVersionId }: { bookId: string; acti
   return <div>
     <button className="ndr-bookmark-refresh" title={list.isFetching ? '正在读取书签，请等待完成后再刷新。' : undefined} onClick={() => void list.refetch()} disabled={list.isFetching}><RefreshCw size={15} aria-hidden="true" />重新读取书签</button>
     {list.isPending && <p>正在读取书签…</p>}
-    {list.isError && <ReadErrorNotice label="书签读取失败" error={list.error} retrying={list.isFetching} onRetry={() => void list.refetch()} />}
+    {list.isError && <ReadErrorNotice label="书签读取失败" query={list} />}
     {!list.isPending && !list.isError && !items.length && <p className="hint">还没有书签。阅读时点击段落旁的书签按钮，收藏想再看的段落。</p>}
     <CollapsibleBlock title="书签列表" summary={`已加载 ${items.length} 个书签`}>
     <PaginatedItems label="书签" pageSize={5} scope={bookId} className="ndr-bookmark-list"

@@ -8,7 +8,10 @@ import { ApiError } from '../src/api/client'
 import type { BookOut, ReadingProgressOut } from '../src/api/types'
 import { useReadingProgress } from '../src/hooks/useReadingProgress'
 
-vi.mock('../src/api/books', () => ({ saveReadingProgress: vi.fn(), fetchBook: vi.fn(), queryKeys: { book: (id: string) => ['book', id] } }))
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
+  saveReadingProgress: vi.fn(), fetchBook: vi.fn(),
+}))
 const book = { id: 'b', active_version_id: 'v', version: 3, read_position_cp: 0, reading_mode: 'initial' } as BookOut
 const output = (cp: number, version = 4, mode: 'initial' | 'reread' = 'initial'): ReadingProgressOut => ({ book_id: 'b', book_version_id: 'v', read_position_cp: cp, reading_mode: mode, version })
 function deferred() {

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { saveBatchHistory } from '../processing/batchHistory'
 
@@ -840,10 +839,7 @@ interface BatchProcessorProps {
   chapters: ChapterOut[]
   profiles: ModelProfileOut[]
   onFinished: () => void
-  showConfiguration?: boolean
-  showQueueLink?: boolean
   initialChapterId?: string | null
-  children?: ReactNode
 }
 
 export interface BatchExecution {
@@ -1544,7 +1540,7 @@ function chapterLabel(chapter: ChapterOut) {
 }
 
 export function BatchProcessor(props: BatchProcessorProps) {
-  const { bookId, bookVersionId, onFinished, showConfiguration = true, children } = props
+  const { bookId, bookVersionId, onFinished } = props
   const batchProgress = useBatchProgress(bookId)
   const notifiedFinish = useRef<number | null>(batchProgress.finishedAt)
   useEffect(() => {
@@ -1554,13 +1550,10 @@ export function BatchProcessor(props: BatchProcessorProps) {
     }
   }, [batchProgress.finishedAt, batchProgress.running, onFinished])
 
-  return <>
-    {showConfiguration && <BatchForm key={JSON.stringify([bookId, bookVersionId])} {...props} batchProgress={batchProgress} />}
-    {children}
-  </>
+  return <BatchForm key={JSON.stringify([bookId, bookVersionId])} {...props} batchProgress={batchProgress} />
 }
 
-function BatchForm({ bookId, bookVersionId, chapters, profiles, initialChapterId, batchProgress, showQueueLink = true }:
+function BatchForm({ bookId, bookVersionId, chapters, profiles, initialChapterId, batchProgress }:
   BatchProcessorProps & { batchProgress: BatchProgressSnapshot }) {
   const [startId, setStartId] = useState('')
   const [endId, setEndId] = useState('')
@@ -1740,7 +1733,6 @@ function BatchForm({ bookId, bookVersionId, chapters, profiles, initialChapterId
         </p>}
       </div>}
       <div className="ndr-form-actions">
-        {showQueueLink && <Link className="ndr-button" to="/tasks">任务队列</Link>}
         <button type="button" className={ready && !empty ? 'ndr-primary' : undefined} title={blocker || undefined} disabled={!!blocker} onClick={() => void run()} data-testid="batch-run">
           {adding ? '正在入队…' : estimating ? '正在估算…' : !ready ? '预估 Token' : empty ? '没有待处理章节' : '确认并开始批量处理'}
         </button>

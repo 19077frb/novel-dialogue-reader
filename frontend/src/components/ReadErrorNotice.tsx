@@ -4,9 +4,9 @@ import '../styles/components.css'
 
 interface ReadErrorNoticeProps {
   label: string
-  error: unknown
-  retrying?: boolean
-  onRetry: () => void
+  query: { error: unknown; isFetching: boolean; refetch: () => Promise<unknown> }
+  error?: unknown
+  onRetry?: () => void
   testId?: string
 }
 
@@ -15,7 +15,10 @@ function errorMessage(error: unknown): string {
   return '未知错误'
 }
 
-export function ReadErrorNotice({ label, error, retrying = false, onRetry, testId }: ReadErrorNoticeProps) {
+export function ReadErrorNotice({
+  label, query, error = query.error, onRetry = () => void query.refetch(), testId,
+}: ReadErrorNoticeProps) {
+  const retrying = query.isFetching
   return (
     <div className="status-error ndr-read-error" role="alert" data-testid={testId}>
       <CircleAlert size={17} aria-hidden="true" />

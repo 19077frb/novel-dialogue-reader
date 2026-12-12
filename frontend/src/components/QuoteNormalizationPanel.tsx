@@ -99,8 +99,7 @@ export function QuoteNormalizationPanel({ bookId }: QuoteNormalizationPanelProps
 
       {normalizations.isPending && <p className="hint">正在读取引号修复建议…</p>}
       {normalizations.isError && (
-        <ReadErrorNotice label="引号修复建议读取失败" error={normalizations.error}
-          retrying={normalizations.isFetching} onRetry={() => void normalizations.refetch()} />
+        <ReadErrorNotice label="引号修复建议读取失败" query={normalizations} />
       )}
       {error && <p className="status-error" role="alert">{error}</p>}
       {normalizations.isSuccess && activeItems.length > 0 && (

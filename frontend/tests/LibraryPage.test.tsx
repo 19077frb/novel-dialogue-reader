@@ -7,13 +7,11 @@ import { ApiError } from '../src/api/client'
 import type { BookOut, ImportResult } from '../src/api/types'
 import LibraryPage from '../src/pages/LibraryPage'
 import { LIBRARY_ORDER_KEY, useLibraryLayoutStore } from '../src/stores/libraryLayoutStore'
+import { jobFixture } from './fixtures'
 import { renderWithProviders } from './helpers'
 
-vi.mock('../src/api/books', () => ({
-  queryKeys: {
-    books: () => ['books'],
-    job: (id: string) => ['job', id],
-  },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchBooks: vi.fn(),
   importBook: vi.fn(),
   fetchJob: vi.fn(),
@@ -56,30 +54,13 @@ describe('LibraryPage', () => {
     useLibraryLayoutStore.setState({ order: [] })
     localStorage.removeItem(LIBRARY_ORDER_KEY)
     vi.mocked(books.deleteBook).mockReset()
-    mockedFetchBooks.mockReset()
     mockedImport.mockReset()
-    mockedFetchJob.mockReset()
-    mockedFetchBooks.mockResolvedValue({ items: [], next_cursor: null })
-    mockedFetchJob.mockResolvedValue({
-      id: 'j1',
+    mockedFetchBooks.mockReset().mockResolvedValue({ items: [], next_cursor: null })
+    mockedFetchJob.mockReset().mockResolvedValue(jobFixture({
       kind: 'IMPORT',
-      purpose: null,
-      state: 'COMPLETED',
-      book_id: 'b1',
-      book_version_id: 'v1',
       progress: { chapters: 3, nodes: 12 },
-      checkpoint: null,
-      last_error: null,
-      windows: [],
-      remaining_windows: 0,
-      windows_total: 0,
-      calls: 0,
-      cached_windows: 0,
-      unknown_usage_runs: 0,
-      usage: {},
-      created_at: '2026-09-28T00:00:00+00:00',
       updated_at: '2026-09-28T00:00:01+00:00',
-    })
+    }))
   })
 
   it('空书架给出导入与阅读的入口', async () => {

@@ -1,8 +1,7 @@
-import { revealProfile } from './profiles'
 import { expect, test, type Page } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
+import { fixture, importFile } from './books'
+import { createFakeProfile } from './profiles'
 import { confirmChapterRoster, selectAllChapterWindows } from './roster'
 
 /**
@@ -13,26 +12,6 @@ import { confirmChapterRoster, selectAllChapterWindows } from './roster'
  *
  * 只用真实前后端与真实 Chromium；模型侧仍是显式启用的确定性 FakeProvider（不访问网络）。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
-async function createProfile(page: Page, name: string, model = 'fake-model-a11y') {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(name)
-  await page.selectOption('[data-testid=profile-protocol]', 'fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill(model)
-  await page.getByTestId('profile-save').click()
-  await revealProfile(page, name)
-}
-
-async function importFile(page: Page, fileName: string) {
-  await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  await page.click('[data-testid=import-submit]')
-  await expect(page.getByTestId('import-result')).toContainText('导入完成')
-}
-
 async function bookIdOf(page: Page, title: string): Promise<string> {
   await page.goto('/library')
   const href = await page
@@ -143,7 +122,7 @@ test.describe('可访问性与布局检查', () => {
 
   test('对话框与抽屉：role/aria-modal/标题关联、Escape 关闭、焦点归还', async ({ page }) => {
     const profileName = '可访问性提供方'
-    await createProfile(page, profileName)
+    await createFakeProfile(page, profileName, 'fake-model-a11y')
     await importFile(page, 'sample-full-flow.txt')
 
     await page
@@ -247,7 +226,6 @@ test.describe('可访问性与布局检查', () => {
     await expect(page.getByTestId('export-dialog')).toHaveCount(0)
   })
 })
-
 
 test('真实人物表单在360px及1280px明暗主题均适配容器', async ({ page }, testInfo) => {
   await importFile(page, 'sample-full-flow.txt')

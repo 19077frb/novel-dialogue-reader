@@ -471,12 +471,7 @@ export default function ReaderPage() {
             />
           )}
           {chapters.isError && (
-            <ReadErrorNotice
-              label="目录读取失败"
-              error={chapters.error}
-              retrying={chapters.isFetching}
-              onRetry={() => void chapters.refetch()}
-            />
+            <ReadErrorNotice label="目录读取失败" query={chapters} />
           )}
           <ReaderBatchMessage bookId={bookId} />
           <AutomaticProcessing bookId={bookId} bookVersionId={book.data?.active_version_id} chapterId={pureReading ? visibleChapterId ?? chapterId : chapterId} />
@@ -497,25 +492,14 @@ export default function ReaderPage() {
         </p>
       )}
       {book.isError && (
-        <ReadErrorNotice
-          label="书籍读取失败"
-          error={book.error}
-          retrying={book.isFetching}
-          onRetry={() => void book.refetch()}
-          testId="book-read-error"
-        />
+        <ReadErrorNotice label="书籍读取失败" query={book} testId="book-read-error" />
       )}
 
           {chapterId === null && <p className="hint">这本书没有可显示的章节。</p>}
-          {pureReading && chapters.isError && <ReadErrorNotice label="目录读取失败" error={chapters.error} retrying={chapters.isFetching} onRetry={() => void chapters.refetch()} testId="focus-chapters-error" />}
+          {pureReading && chapters.isError && <ReadErrorNotice label="目录读取失败" query={chapters} testId="focus-chapters-error" />}
           {content.isPending && chapterId !== null && nodes.length === 0 && <p className="hint">正在读取正文…</p>}
           {content.isError && (!pureReading || nodes.length === 0) && (
-            <ReadErrorNotice
-              label="正文读取失败"
-              error={content.error}
-              retrying={content.isFetching}
-              onRetry={() => void content.refetch()}
-            />
+            <ReadErrorNotice label="正文读取失败" query={content} />
           )}
           {nodes.length > 0 && (
             <>
@@ -555,10 +539,7 @@ export default function ReaderPage() {
                 </label>}
               </div>
               {!pureReading && quotes.isError && (
-                <ReadErrorNotice
-                  label={quotes.isFetchNextPageError ? '后续候选引语读取失败' : '候选引语读取失败'}
-                  error={quotes.error}
-                  retrying={quotes.isFetching}
+                <ReadErrorNotice label={quotes.isFetchNextPageError ? '后续候选引语读取失败' : '候选引语读取失败'} query={quotes}
                   onRetry={() => void (quotes.isFetchNextPageError ? quotes.fetchNextPage() : quotes.refetch())}
                   testId="quotes-read-error"
                 />
@@ -613,9 +594,7 @@ export default function ReaderPage() {
             </>
           )}
           {pureReading && nodes.length > 0 && content.isFetching && <p className="hint" role="status">正在读取后续正文…</p>}
-          {pureReading && nodes.length > 0 && content.isError && <ReadErrorNotice
-            label="后续正文读取失败" error={content.error} retrying={content.isFetching}
-            onRetry={() => void content.refetch()} testId="focus-content-error" />}
+          {pureReading && nodes.length > 0 && content.isError && <ReadErrorNotice label="后续正文读取失败" query={content} testId="focus-content-error" />}
           {!pureReading && content.data?.next_cursor && (
             <button
               type="button"

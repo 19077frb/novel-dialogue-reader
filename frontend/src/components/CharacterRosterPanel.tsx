@@ -344,7 +344,7 @@ export function CharacterRosterPanel({
           正在读取人物名单…
         </p>
       )}
-      {roster.isError && <ReadErrorNotice label="人物名单读取失败" error={roster.error} retrying={roster.isFetching} onRetry={() => void roster.refetch()} />}
+      {roster.isError && <ReadErrorNotice label="人物名单读取失败" query={roster} />}
       {recent.isError && <p role="alert" className="status-error">人物任务读取失败：{recent.error.message} <button onClick={() => void recent.refetch()}>重新读取任务</button></p>}
       {error && (
         <p className="status-error" data-testid="roster-error">
@@ -359,7 +359,7 @@ export function CharacterRosterPanel({
       {rosterJobId && job.isPending && <p className="hint" role="status">正在读取人物分析进度…</p>}
       {rosterJobId && job.data && <OperationTimer startedAt={Date.parse(job.data.created_at)}
         finishedAt={TERMINAL_JOB_STATES.has(job.data.state) ? Date.parse(job.data.updated_at) : null} />}
-      {rosterJobId && job.isError && <ReadErrorNotice label="人物任务读取失败" error={job.error} retrying={job.isFetching} onRetry={() => void job.refetch()} />}
+      {rosterJobId && job.isError && <ReadErrorNotice label="人物任务读取失败" query={job} />}
       {job.data?.state === 'COMPLETED' && job.data.range?.chapter_id === chapterId && (
         <ProposalDiagnostics value={job.data.progress?.proposal_diagnostics} />
       )}

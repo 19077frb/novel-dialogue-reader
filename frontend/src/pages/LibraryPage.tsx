@@ -137,7 +137,7 @@ export default function LibraryPage() {
         {deleteError && <p className="status-error" role="alert" data-testid="delete-book-error">{deleteError}</p>}
         {deleteNotice && <p className="status-ok" role="status">{deleteNotice}</p>}
         {books.isPending && <p className="hint">正在读取书架…</p>}
-        {books.isError && !books.isFetchNextPageError && <ReadErrorNotice label="书架读取失败" error={books.error} retrying={books.isFetching} onRetry={() => void books.refetch()} />}
+        {books.isError && !books.isFetchNextPageError && <ReadErrorNotice label="书架读取失败" query={books} />}
         <OperationTimer {...deleteClock.clock} />
         {books.isSuccess && !loaded && (
           <div className="ndr-library-empty" data-testid="library-empty">

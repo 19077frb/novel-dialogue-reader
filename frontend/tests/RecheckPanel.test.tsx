@@ -10,7 +10,7 @@ import { updateGeneralSettings } from '../src/settings/preferences'
 import type { JobDetailOut, ModelProfileOut } from '../src/api/types'
 import { renderWithProviders } from './helpers'
 
-vi.mock('../src/api/profiles', () => ({ profileKeys: { profiles: () => ['profiles'] }, fetchProfiles: vi.fn() }))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 vi.mock('../src/api/review', () => ({ recheckQuote: vi.fn() }))
 vi.mock('../src/api/jobs', async importOriginal => ({ ...await importOriginal<typeof import('../src/api/jobs')>(), fetchRecentJobs: vi.fn() }))
 vi.mock('../src/components/JobPanel', () => ({ JobPanel: ({ onUpdate }: { onUpdate: (job: JobDetailOut) => void }) =>

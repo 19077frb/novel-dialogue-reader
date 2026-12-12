@@ -1,33 +1,14 @@
-import { expect, test, type Page } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+
+import { openBook, submitImport } from './books'
 
 /**
  * 不填写任何 API 配置，也能导入 TXT/EPUB、阅读原文并看到候选引语覆盖。
  * 使用真实后端（隔离数据目录 + 自动迁移）与真实浏览器；不涉及任何模型调用。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
-async function openBook(page: Page, title: string) {
-  await page
-    .locator('[data-testid=book-card]', { hasText: title })
-    .getByRole('link', { name: '开始阅读' })
-    .click()
-}
-
-async function importFile(page: Page, fileName: string, encoding?: string) {
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  if (encoding) {
-    await page.selectOption('[data-testid=import-encoding]', encoding)
-  }
-  await page.click('[data-testid=import-submit]')
-}
-
 test.describe('导入与阅读', () => {
   test('导入 UTF-8 TXT 并阅读原文、保存阅读位置、显示候选覆盖', async ({ page }) => {
-    await page.goto('/library')
-    await importFile(page, 'sample-utf8.txt')
+    await submitImport(page, 'sample-utf8.txt')
 
     const result = page.getByTestId('import-result')
     await expect(result).toBeVisible()
@@ -64,8 +45,7 @@ test.describe('导入与阅读', () => {
   })
 
   test('导入 EPUB：按 spine 阅读、ruby 注音与插图都能显示', async ({ page }) => {
-    await page.goto('/library')
-    await importFile(page, 'original-sample.epub')
+    await submitImport(page, 'original-sample.epub')
 
     const result = page.getByTestId('import-result')
     await expect(result).toContainText('导入完成：EPUB')
@@ -93,8 +73,7 @@ test.describe('导入与阅读', () => {
   })
 
   test('编码选错时给出候选与预演，换编码后可恢复', async ({ page }) => {
-    await page.goto('/library')
-    await importFile(page, 'sample-gb18030.txt', 'utf-8')
+    await submitImport(page, 'sample-gb18030.txt', 'utf-8')
 
     const error = page.getByTestId('import-error')
     await expect(error).toBeVisible()

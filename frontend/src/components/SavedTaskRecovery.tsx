@@ -68,6 +68,5 @@ export function SavedTaskRecovery() {
 
   const error = books.error ?? restoreError
   if (!error) return null
-  return <ReadErrorNotice label="保存的任务暂未恢复" error={error} retrying={books.isFetching}
-    onRetry={() => { void books.refetch() }} />
+  return <ReadErrorNotice label="保存的任务暂未恢复" error={error} query={books} />
 }

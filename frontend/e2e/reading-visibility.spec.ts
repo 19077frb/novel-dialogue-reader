@@ -1,8 +1,7 @@
-import { revealProfile } from './profiles'
 import { expect, test, type Page } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
+import { importFile, openReader } from './books'
+import { createProfile } from './profiles'
 import { confirmChapterRoster, selectAllChapterWindows } from './roster'
 
 /**
@@ -12,43 +11,6 @@ import { confirmChapterRoster, selectAllChapterWindows } from './roster'
  * 用测试专用的 `params.script=split_then_merge`：先判成两个声音、再用末尾证据合并，
  * 因此初读第一章时不会提前同色；重读（或读到证据之后）才显示为同一个人。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
-async function createProfile(page: Page, input: { name: string; model?: string; params?: string }) {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(input.name)
-  await page.selectOption('[data-testid=profile-protocol]', 'fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill(input.model ?? 'fake-model')
-  // fake-provider 不需要密钥：保留默认的「仅本会话」即可（空密钥不会影响离线提供方）
-  const created = page.waitForResponse(response => response.url().endsWith('/api/model-profiles') && response.request().method() === 'POST')
-  await page.getByTestId('profile-save').click()
-  const profile = (await (await created).json()).data
-  // Fixture-only provider scripts are injected through the API, not the read-only UI.
-  if (input.params) {
-    const patched = await page.request.patch(`/api/model-profiles/${profile.id}`, { data: { params: JSON.parse(input.params) } })
-    expect(patched.ok()).toBeTruthy()
-  }
-  await revealProfile(page, input.name)
-}
-
-async function importFile(page: Page, fileName: string) {
-  await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  await page.click('[data-testid=import-submit]')
-  await expect(page.getByTestId('import-result')).toContainText('导入完成')
-}
-
-async function openReader(page: Page, title: string) {
-  await page.goto('/library')
-  await page
-    .locator('[data-testid=book-card]', { hasText: title })
-    .getByRole('link', { name: '开始阅读' })
-    .click()
-  await expect(page).toHaveURL(/\/books\/[^/]+\/read/)
-}
-
 async function runWholeBook(page: Page, profileName: string, model = 'fake-model') {
   await page.getByRole('link', { name: '预览与处理' }).click()
   await expect(page).toHaveURL(/\/books\/[^/]+\/preview/)
@@ -73,7 +35,7 @@ test.describe('证据时点与定位回归', () => {
     await createProfile(page, {
       name: profileName,
       model: 'fake-model-merge',
-      params: JSON.stringify({ script: 'split_then_merge' }),
+      params: { script: 'split_then_merge' },
     })
     await importFile(page, 'sample-utf8.txt')
     await openReader(page, 'sample-utf8')

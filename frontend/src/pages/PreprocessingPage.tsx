@@ -16,7 +16,7 @@ export default function PreprocessingPage() {
     <header className="card ndr-page-header ndr-reader-header"><div><h2>预处理：{book.data?.title ?? '当前书籍'}</h2><p className="hint">检查章节与引号边界，整理目录和对白识别范围。</p></div>
       <BookNavigation bookId={bookId} chapterId={chapterId} />
     </header>
-    {book.isError && <ReadErrorNotice label="书籍读取失败" error={book.error} retrying={book.isFetching} onRetry={() => void book.refetch()} />}
+    {book.isError && <ReadErrorNotice label="书籍读取失败" query={book} />}
     <ChapterRepairPanel bookId={bookId} bookVersionId={book.data?.active_version_id} />
     <QuoteNormalizationPanel bookId={bookId} />
   </div>

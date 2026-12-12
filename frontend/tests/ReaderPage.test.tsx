@@ -8,71 +8,31 @@ import * as booksApi from '../src/api/books'
 import * as bookmarksApi from '../src/api/bookmarks'
 import * as batch from '../src/components/BatchProcessor'
 import * as automatic from '../src/processing/autoProcessing'
-import type { BookOut, ChapterOut, ContentNodeOut } from '../src/api/types'
+import type { ChapterOut, ContentNodeOut } from '../src/api/types'
 import ReaderPage, { findCurrentStartCp } from '../src/pages/ReaderPage'
+import { bookFixture, quoteFixture } from './fixtures'
 import { renderRoute } from './helpers'
 import { updateGeneralSettings } from '../src/settings/preferences'
 import { useReaderLayoutStore } from '../src/stores/readerLayoutStore'
 
-vi.mock('../src/api/annotations', () => ({
-  annotationKeys: {
-    range: (
-      bookId: string,
-      startCp: number,
-      endCp: number,
-      mode: string,
-      horizon: number | null,
-    ) => ['annotations', bookId, startCp, endCp, mode, horizon],
-  },
+vi.mock(import('../src/api/annotations'), async original => ({
+  annotationKeys: (await original()).annotationKeys,
   fetchAnnotations: vi.fn(),
 }))
 
-vi.mock('../src/api/books', () => ({
-  queryKeys: {
-    book: (id: string) => ['book', id],
-    chapters: (id: string) => ['chapters', id],
-    content: (id: string, chapter: string | null, cursor: string | null) => [
-      'content',
-      id,
-      chapter,
-      cursor,
-    ],
-    quotes: (id: string, chapter: string | null) => ['quotes', id, chapter],
-  },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchBook: vi.fn(),
   fetchChapters: vi.fn(),
   fetchContent: vi.fn(),
   fetchQuotes: vi.fn(),
-  fetchQuoteDetail: vi.fn(() => new Promise(() => {})),
+  fetchQuoteDetail: vi.fn(() => new Promise<never>(() => {})),
   saveReadingProgress: vi.fn(),
   setChapterProcessingStatus: vi.fn(),
-  resourceUrl: (bookId: string, resourceId: string) =>
-    `/api/books/${bookId}/resources/${resourceId}`,
+  resourceUrl: (await original()).resourceUrl,
 }))
 
-const BOOK: BookOut = {
-  id: 'b1',
-  title: '雨夜',
-  format: 'TXT',
-  source_sha256: 'a'.repeat(64),
-  import_status: 'COMPLETED',
-  read_position_cp: 30,
-  reading_mode: 'initial',
-  version: 3,
-  active_version_id: 'v1',
-  active_version: {
-    id: 'v1',
-    encoding: 'utf-8',
-    parser_version: 'txt-1',
-    normalization_version: 'canonical-lf-1',
-    canonical_sha256: 'b'.repeat(64),
-    canonical_length_cp: 60,
-    warnings: [],
-    created_at: '2026-09-28T00:00:00+00:00',
-  },
-  created_at: '2026-09-28T00:00:00+00:00',
-  updated_at: '2026-09-28T00:00:00+00:00',
-} as BookOut
+const BOOK = bookFixture(60, { read_position_cp: 30, version: 3 })
 
 const CHAPTERS: ChapterOut[] = [
   { id: 'c1', ordinal: 0, title: '第一章', start_cp: 0, end_cp: 20, source_href: null },
@@ -99,24 +59,15 @@ function quotesFor(chapterId: string) {
   const start = chapterId === 'c2' ? 21 : 0
   return {
     items: [
-      {
+      quoteFixture({
         quote_id: `q-${chapterId}`,
-        book_version_id: 'v1',
         chapter_id: chapterId,
         chapter_ordinal: chapterId === 'c2' ? 1 : 0,
         start_cp: start,
         end_cp: start + 9,
         text: chapterId === 'c2' ? '第二章的正文。' : '第一章的正文。',
         delimited_text: chapterId === 'c2' ? '「第二章的正文。」' : '「第一章的正文。」',
-        delimiter: 'corner_bracket',
-        opening: '「',
-        closing: '」',
-        nesting_depth: 0,
-        parent_quote_id: null,
-        kind_hint: null,
-        scanner_version: 'quote-scan-1',
-        normalized: false,
-      },
+      }),
     ],
     next_cursor: null,
   }
@@ -588,17 +539,11 @@ describe('ReaderPage', () => {
     useReaderLayoutStore.setState({ sidebarOpen: true, sidebarSize: 25, tabs: {} })
     act(() => updateGeneralSettings({ showReviewMarkers: false, enableExperimentalFeatures: true, enableInitialReading: true }))
     act(() => batch.clearBatchProgress('b1'))
-    vi.mocked(booksApi.fetchBook).mockReset()
-    vi.mocked(booksApi.fetchChapters).mockReset()
-    vi.mocked(booksApi.fetchContent).mockReset()
-    vi.mocked(booksApi.fetchQuotes).mockReset()
-    vi.mocked(annotationsApi.fetchAnnotations).mockReset()
-    vi.mocked(booksApi.saveReadingProgress).mockReset()
     vi.mocked(booksApi.setChapterProcessingStatus).mockReset()
 
-    vi.mocked(booksApi.fetchBook).mockResolvedValue(BOOK)
-    vi.mocked(booksApi.fetchChapters).mockResolvedValue(CHAPTERS)
-    vi.mocked(booksApi.fetchContent).mockImplementation(async (_bookId, query) => ({
+    vi.mocked(booksApi.fetchBook).mockReset().mockResolvedValue(BOOK)
+    vi.mocked(booksApi.fetchChapters).mockReset().mockResolvedValue(CHAPTERS)
+    vi.mocked(booksApi.fetchContent).mockReset().mockImplementation(async (_bookId, query) => ({
       book_id: 'b1',
       book_version_id: 'v1',
       canonical_length_cp: 60,
@@ -608,10 +553,10 @@ describe('ReaderPage', () => {
       nodes: nodesFor(query?.chapterId ?? 'c1'),
       next_cursor: null,
     }))
-    vi.mocked(booksApi.fetchQuotes).mockImplementation(async (_bookId, query) =>
+    vi.mocked(booksApi.fetchQuotes).mockReset().mockImplementation(async (_bookId, query) =>
       quotesFor(query?.chapterId ?? 'c1'),
     )
-    vi.mocked(annotationsApi.fetchAnnotations).mockResolvedValue({
+    vi.mocked(annotationsApi.fetchAnnotations).mockReset().mockResolvedValue({
       identity_reverts: 0,
       pending_review_quotes: [{ quote_id: 'q-c2', start_cp: 21, end_cp: 30 }],
       book_id: 'b1',
@@ -662,7 +607,7 @@ describe('ReaderPage', () => {
       },
       scenes: [],
     })
-    vi.mocked(booksApi.saveReadingProgress).mockResolvedValue({
+    vi.mocked(booksApi.saveReadingProgress).mockReset().mockResolvedValue({
       book_id: 'b1',
       book_version_id: 'v1',
       read_position_cp: 21,

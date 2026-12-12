@@ -16,7 +16,8 @@ describe('shared UI design rules', () => {
     expect(css).toContain('minmax(min(100%, 320px), 1fr)')
     expect(css).toMatch(/\.ndr-profile-card dl\s*\{[^}]*minmax\(0, 1fr\)/)
     expect(css).toMatch(/\.ndr-profile-card dd\s*\{[^}]*overflow-wrap:\s*anywhere/)
-    expect(css).toMatch(/\.ndr-profile-form fieldset\s*\{[^}]*min-width:\s*0/)
+    const modelStyles = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/styles/models.css'), 'utf8')
+    expect(modelStyles).toMatch(/\.ndr-model-editable, \.ndr-model-group\s*\{[^}]*min-width:\s*0/)
   })
   it('keeps collapsed content hidden and adapts block summaries with theme tokens', () => {
     expect(css).toMatch(/\.ndr-collapsible-block > \[hidden\]\s*\{[^}]*display:\s*none/)

@@ -5,6 +5,7 @@
  * 结果直接落进同一份标注投影，不创建第二套临时识别存储。
  */
 import { apiData } from './client'
+import { normalizeStrategy, type DialogueStrategy } from '../processing/dialogueStrategy'
 import type {
   EstimateOut,
   InferenceOptions,
@@ -35,21 +36,23 @@ export function fetchRecentJobs(input: { bookId?: string; versionId?: string; ch
   return apiData<JobDetailOut[]>(`/api/jobs/recent?${params}`, { signal })
 }
 
-export type DialogueStrategy = 'legacy' | 'complete' | 'complete-review' | 'complete-blocks' | 'complete-blocks-review' | 'complete-blocks-isolated' | 'complete-blocks-isolated-review' | 'complete-blocks-isolated-feedback-review'
+export type { DialogueStrategy }
 
 export function dialogueStrategyDisabledReason(strategy: DialogueStrategy | undefined, rounds: number): string | null {
   return strategy === 'complete-blocks-isolated-feedback-review' && rounds < 1
     ? '人物名单反馈需要独立复核，请将每个窗口最多复核次数设为至少 1。' : null
 }
 
-export function dialogueStrategyPayload(strategy?: DialogueStrategy) {
-  return strategy && ['complete', 'complete-review', 'complete-blocks', 'complete-blocks-review', 'complete-blocks-isolated', 'complete-blocks-isolated-review', 'complete-blocks-isolated-feedback-review'].includes(strategy) ? {
+export function dialogueStrategyPayload(value?: DialogueStrategy) {
+  const strategy = normalizeStrategy(value)
+  if (strategy === 'legacy') return {}
+  return {
     context_policy: strategy.startsWith('complete-blocks') ? 'context-chapter-3' : 'context-chapter-1',
     output_protocol: 'expression-production-1',
     ...(strategy.includes('-isolated') ? { auxiliary_protocol: 'expression-auxiliary-isolation-1' } : {}),
     ...(strategy.endsWith('-review') ? { review_protocol: 'expression-evidence-review-1' } : {}),
     ...(strategy === 'complete-blocks-isolated-feedback-review' ? { identity_feedback_protocol: 'identity-feedback-1' } : {}),
-  } : {}
+  }
 }
 
 export interface RangeInput {
@@ -73,7 +76,7 @@ export function budgetPayload(budget: BudgetInput) {
     max_output_tokens: budget.maxOutputTokens,
     ...(typeof budget.maxRecheckRounds === 'number'
       ? { max_recheck_rounds: budget.maxRecheckRounds }
-      : { max_rechecks: (budget as BudgetInput & { maxRechecks?: number }).maxRechecks ?? 0 }),
+      : { max_rechecks: budget.maxRechecks ?? 0 }),
     max_format_retries: budget.maxFormatRetries ?? 1,
   }
 }
@@ -86,7 +89,6 @@ export interface EstimateInput {
   budget: BudgetInput
 }
 
-/** 纯本地估算：不调用模型、不写数据库。 */
 /**
  * 稳定的短摘要（FNV-1a 32 位 → base36）。
  *
@@ -120,43 +122,40 @@ export function freshIdempotencyKey(scope: string, value: string): string {
   return `${scope}:${shortHash(value)}:${nonce}`.slice(0, 128)
 }
 
-export function estimateRange(
+function coordinates(range: RangeInput) {
+  return { chapter_id: range.chapterId, start_cp: range.startCp, end_cp: range.endCp }
+}
+
+function dialoguePayload(input: EstimateInput) {
+  const reason = dialogueStrategyDisabledReason(input.range.dialogueStrategy, input.budget.maxRecheckRounds ?? 0)
+  if (reason) throw new Error(reason)
+  return {
+    book_version_id: input.bookVersionId ?? null,
+    range: { ...coordinates(input.range), ...dialogueStrategyPayload(input.range.dialogueStrategy) },
+    reading_mode: input.readingMode,
+    visible_horizon_cp: input.visibleHorizonCp ?? null,
+    budget: budgetPayload(input.budget),
+  }
+}
+
+/** 纯本地估算，不调用模型。 */
+export async function estimateRange(
   bookId: string,
   input: EstimateInput,
   signal?: AbortSignal,
 ): Promise<EstimateOut> {
-  const reason = dialogueStrategyDisabledReason(input.range.dialogueStrategy, input.budget.maxRecheckRounds ?? 0)
-  if (reason) return Promise.reject(new Error(reason))
   return apiData<EstimateOut>(`/api/books/${bookId}/estimates`, {
-    method: 'POST',
-    signal,
-    body: {
-      book_version_id: input.bookVersionId ?? null,
-      range: {
-        chapter_id: input.range.chapterId,
-        start_cp: input.range.startCp,
-        end_cp: input.range.endCp,
-        ...dialogueStrategyPayload(input.range.dialogueStrategy),
-      },
-      reading_mode: input.readingMode,
-      visible_horizon_cp: input.visibleHorizonCp ?? null,
-      budget: budgetPayload(input.budget),
-    },
+    method: 'POST', signal, body: dialoguePayload(input),
   })
 }
 
-export interface CreateJobInput {
+export interface CreateJobInput extends EstimateInput {
   inferenceOptions?: InferenceOptions
   bookId: string
   mode: 'preview' | 'process'
-  bookVersionId?: string | null
-  range: RangeInput
   selectedWindowIds?: string[] | null
   forceReprocess?: boolean
   profileId?: string | null
-  readingMode: ReadingMode
-  visibleHorizonCp?: number | null
-  budget: BudgetInput
   idempotencyKey: string
   runNow?: boolean
 }
@@ -171,7 +170,7 @@ export async function preflightDialogue(input: Pick<CreateJobInput,
       book_id: input.bookId,
       book_version_id: input.bookVersionId ?? null,
       range: {
-        chapter_id: input.range.chapterId, start_cp: input.range.startCp, end_cp: input.range.endCp,
+        ...coordinates(input.range),
         context_policy: 'context_policy' in strategy ? strategy.context_policy : 'context-1',
       },
       selected_window_ids: input.selectedWindowIds ?? null,
@@ -181,30 +180,19 @@ export async function preflightDialogue(input: Pick<CreateJobInput,
   })
 }
 
-export function createJob(input: CreateJobInput, signal?: AbortSignal): Promise<JobDetailOut> {
-  const reason = dialogueStrategyDisabledReason(input.range.dialogueStrategy, input.budget.maxRecheckRounds ?? 0)
-  if (reason) return Promise.reject(new Error(reason))
+export async function createJob(input: CreateJobInput, signal?: AbortSignal): Promise<JobDetailOut> {
   return apiData<JobDetailOut>('/api/jobs', {
     method: 'POST',
     signal,
     body: {
+      ...dialoguePayload(input),
       book_id: input.bookId,
       kind: 'INFERENCE',
       mode: input.mode,
-      book_version_id: input.bookVersionId ?? null,
-      range: {
-        chapter_id: input.range.chapterId,
-        start_cp: input.range.startCp,
-        end_cp: input.range.endCp,
-        ...dialogueStrategyPayload(input.range.dialogueStrategy),
-      },
       selected_window_ids: input.selectedWindowIds ?? null,
       force_reprocess: input.forceReprocess ?? false,
       profile_id: input.profileId ?? null,
       ...(input.inferenceOptions ? { inference_options: input.inferenceOptions } : {}),
-      reading_mode: input.readingMode,
-      visible_horizon_cp: input.visibleHorizonCp ?? null,
-      budget: budgetPayload(input.budget),
       idempotency_key: input.idempotencyKey,
       run_now: input.runNow ?? true,
     },

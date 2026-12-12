@@ -9,28 +9,17 @@ import * as profilesApi from '../src/api/profiles'
 import * as reviewApi from '../src/api/review'
 import type { CorrectionOut, QuoteDetailOut, UndoOut } from '../src/api/types'
 import { QuoteDetailDrawer } from '../src/components/QuoteDetailDrawer'
+import { gapFixture, quoteFixture } from './fixtures'
 import { renderWithProviders } from './helpers'
 
 vi.mock('../src/api/books', () => ({
   fetchQuoteDetail: vi.fn(),
 }))
 
-vi.mock('../src/api/profiles', () => ({
-  profileKeys: { profiles: () => ['model-profiles'], protocols: () => ['protocols'] },
-  fetchProfiles: vi.fn(),
-}))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 
-vi.mock('../src/api/review', () => ({
-  reviewKeys: {
-    queue: (bookId: string, filters: unknown) => ['review-items', bookId, filters],
-    detail: (itemId: string) => ['review-item', itemId],
-    quoteDetail: (quoteId: string, contextWindowCp: number) => [
-      'quote-detail',
-      quoteId,
-      contextWindowCp,
-    ],
-  },
-  fetchQuoteDetail: vi.fn(),
+vi.mock(import('../src/api/review'), async original => ({
+  reviewKeys: (await original()).reviewKeys,
   fetchReviewItemDetail: vi.fn(),
   submitQuoteCorrection: vi.fn(),
   submitGapCorrection: vi.fn(),
@@ -41,37 +30,10 @@ vi.mock('../src/api/review', () => ({
 }))
 
 const DETAIL = {
-  quote: {
-    quote_id: 'q1',
-    book_version_id: 'v1',
-    chapter_id: 'c1',
-    chapter_ordinal: 0,
-    start_cp: 10,
-    end_cp: 16,
-    text: '雨停了。',
-    delimited_text: '「雨停了。」',
-    delimiter: 'corner_bracket',
-    opening: '「',
-    closing: '」',
-    nesting_depth: 0,
-    parent_quote_id: null,
-    kind_hint: null,
-    scanner_version: 'quote-scan-1',
-    normalized: false,
-  },
+  quote: quoteFixture(),
   previous_quote_id: null,
   next_quote_id: null,
-  gap_before: {
-    gap_id: 'g1',
-    book_version_id: 'v1',
-    left_quote_id: null,
-    right_quote_id: 'q1',
-    start_cp: 0,
-    end_cp: 10,
-    narration: '少女合上伞。',
-    paragraph_count: 1,
-    decision: 'UNCERTAIN',
-  },
+  gap_before: gapFixture('g1'),
   context_before: '少女合上伞。',
   context_after: '少年点头。',
   annotation: {
@@ -115,17 +77,14 @@ const CORRECTION = {
 
 describe('QuoteDetailDrawer', () => {
   beforeEach(() => {
-    vi.mocked(booksApi.fetchQuoteDetail).mockReset()
     vi.mocked(reviewApi.fetchReviewItemDetail).mockReset()
-    vi.mocked(reviewApi.submitQuoteCorrection).mockReset()
     vi.mocked(reviewApi.undoCorrection).mockReset()
     vi.mocked(reviewApi.deferReviewItem).mockReset()
     vi.mocked(reviewApi.flagReviewItem).mockReset()
-    vi.mocked(profilesApi.fetchProfiles).mockReset()
 
-    vi.mocked(booksApi.fetchQuoteDetail).mockResolvedValue(DETAIL)
-    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([])
-    vi.mocked(reviewApi.submitQuoteCorrection).mockResolvedValue(CORRECTION)
+    vi.mocked(booksApi.fetchQuoteDetail).mockReset().mockResolvedValue(DETAIL)
+    vi.mocked(profilesApi.fetchProfiles).mockReset().mockResolvedValue([])
+    vi.mocked(reviewApi.submitQuoteCorrection).mockReset().mockResolvedValue(CORRECTION)
   })
 
   it('显示原文/上下文/当前标注，展开原文只请求更大上下文', async () => {
@@ -244,10 +203,8 @@ describe('QuoteDetailDrawer', () => {
 })
 describe('QuoteDetailDrawer 可访问性', () => {
   beforeEach(() => {
-    vi.mocked(booksApi.fetchQuoteDetail).mockReset()
-    vi.mocked(booksApi.fetchQuoteDetail).mockResolvedValue(DETAIL)
-    vi.mocked(profilesApi.fetchProfiles).mockReset()
-    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([])
+    vi.mocked(booksApi.fetchQuoteDetail).mockReset().mockResolvedValue(DETAIL)
+    vi.mocked(profilesApi.fetchProfiles).mockReset().mockResolvedValue([])
     vi.mocked(reviewApi.fetchReviewItemDetail).mockReset()
   })
 

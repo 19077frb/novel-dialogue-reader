@@ -7,7 +7,10 @@ import * as restart from '../src/api/applicationRestart'
 import { getStoredProcessingPreferences, PROCESSING_PREFERENCES_KEY } from '../src/processing/preferences'
 import { renderWithProviders } from './helpers'
 
-vi.mock('../src/api/profiles', () => ({ fetchProfiles: vi.fn().mockResolvedValue([]), profileKeys: { profiles: () => ['profiles'] } }))
+vi.mock(import('../src/api/profiles'), async original => ({
+  profileKeys: (await original()).profileKeys,
+  fetchProfiles: vi.fn().mockResolvedValue([]),
+}))
 vi.mock('../src/api/applicationSettings', () => ({
   fetchApplicationSettings: vi.fn(), saveApplicationSettings: vi.fn(), saveAndRestartApplication: vi.fn(),
   applicationSettingsKey: ['application-settings'],

@@ -2,7 +2,7 @@ import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import userEvent from '@testing-library/user-event'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as booksApi from '../src/api/books'
 import * as exportsApi from '../src/api/exports'
@@ -11,39 +11,17 @@ import { ExportDialog } from '../src/components/ExportDialog'
 import { renderWithProviders } from './helpers'
 import { updateGeneralSettings } from '../src/settings/preferences'
 
-// jsdom 没有顶层模态；这里只替代生命周期，焦点边界由真实浏览器E2E验证。
-const originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
-const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
-beforeAll(() => {
-  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
-    configurable: true,
-    value: function (this: HTMLDialogElement) { this.open = true },
-  })
-  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
-    configurable: true,
-    value: function (this: HTMLDialogElement) { this.open = false },
-  })
-})
-afterAll(() => {
-  if (originalShowModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', originalShowModal)
-  else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
-  if (originalClose) Object.defineProperty(HTMLDialogElement.prototype, 'close', originalClose)
-  else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
-})
-
-vi.mock('../src/api/books', () => ({
-  queryKeys: {
-    chapters: (id: string) => ['chapters', id],
-  },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchChapters: vi.fn(),
 }))
 
-vi.mock('../src/api/exports', () => ({
-  exportKeys: { artifact: (id: string) => ['export-artifact', id] },
+vi.mock(import('../src/api/exports'), async original => ({
+  exportKeys: (await original()).exportKeys,
   previewExport: vi.fn(),
   createExport: vi.fn(),
   fetchExportArtifact: vi.fn(),
-  exportDownloadUrl: (id: string) => `/api/exports/${id}/download`,
+  exportDownloadUrl: (await original()).exportDownloadUrl,
 }))
 
 const CHAPTERS = [
@@ -100,12 +78,10 @@ function deferred<T>() {
 describe('ExportDialog', () => {
   beforeEach(() => {
     localStorage.clear()
-    vi.mocked(booksApi.fetchChapters).mockReset()
-    vi.mocked(exportsApi.previewExport).mockReset()
     vi.mocked(exportsApi.createExport).mockReset()
     vi.mocked(exportsApi.fetchExportArtifact).mockReset()
-    vi.mocked(booksApi.fetchChapters).mockResolvedValue(CHAPTERS)
-    vi.mocked(exportsApi.previewExport).mockResolvedValue(preview())
+    vi.mocked(booksApi.fetchChapters).mockReset().mockResolvedValue(CHAPTERS)
+    vi.mocked(exportsApi.previewExport).mockReset().mockResolvedValue(preview())
   })
 
   it('在途导出自动刷新到完成，并提供下载，不误报校验失败', async () => {
@@ -425,8 +401,7 @@ describe('ExportDialog', () => {
 })
 describe('ExportDialog 可访问性', () => {
   beforeEach(() => {
-    vi.mocked(exportsApi.previewExport).mockReset()
-    vi.mocked(exportsApi.previewExport).mockResolvedValue(preview())
+    vi.mocked(exportsApi.previewExport).mockReset().mockResolvedValue(preview())
   })
 
   it('原生模态有标题关联，cancel关闭并把焦点还给打开按钮', async () => {

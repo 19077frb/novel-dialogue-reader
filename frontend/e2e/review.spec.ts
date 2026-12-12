@@ -1,9 +1,8 @@
-import { revealProfile } from './profiles'
 import { expect, test, type Page } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-import { confirmChapterRoster, selectAllChapterWindows } from './roster'
+import { importFile, openBook } from './books'
+import { createFakeProfile } from './profiles'
+import { processFirstChapter } from './roster'
 
 /**
  * 待确认队列与阅读页确认抽屉。
@@ -12,30 +11,6 @@ import { confirmChapterRoster, selectAllChapterWindows } from './roster'
  * （不访问网络）。覆盖：普通对白入口（含未处理对白）、待定入口、空候选、旧版本 409、
  * DEFERRED 找回与撤销。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
-async function createFakeProfile(page: Page, name: string) {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(name)
-  await page.selectOption('[data-testid=profile-protocol]', 'fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill('fake-model')
-  await page.getByTestId('profile-save').click()
-  await revealProfile(page, name)
-}
-
-async function importFile(page: Page, fileName: string) {
-  await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  await page.click('[data-testid=import-submit]')
-  await expect(page.getByTestId('import-result')).toContainText('导入完成：TXT')
-}
-
-async function importSample(page: Page) {
-  await importFile(page, 'sample-utf8.txt')
-}
-
 /** 打开阅读页并显式回到第一章（书签可能被其它用例改到未处理的章节）。 */
 async function openReader(page: Page, title = 'sample-utf8') {
   const onReader = page.url().includes('/read')
@@ -44,33 +19,18 @@ async function openReader(page: Page, title = 'sample-utf8') {
       await page.getByRole('link', { name: '去阅读' }).click()
     } else {
       await page.goto('/library')
-      await page
-        .locator('[data-testid=book-card]', { hasText: title })
-        .getByRole('link', { name: '开始阅读' })
-        .click()
+      await openBook(page, title)
     }
   }
   await expect(page).toHaveURL(/\/books\/[^/]+\/read/)
   await page.locator('.ndr-chapter').first().click()
 }
 
-/** 只处理第一章，让第二章保持「未处理」，用于空候选场景。 */
-async function processFirstChapter(page: Page, profileLabel: string) {
-  await page.getByRole('link', { name: '预览与处理' }).click()
-  await expect(page).toHaveURL(/\/books\/[^/]+\/preview/)
-  await page.getByTestId('preview-profile').selectOption({ label: profileLabel })
-  // 逐句归属前必须先确认本章人物与第一视角主人公。
-  await confirmChapterRoster(page)
-  await selectAllChapterWindows(page)
-  await page.getByTestId('preview-run').click()
-  await expect(page.getByTestId('job-state')).toHaveText('已完成', { timeout: 30_000 })
-}
-
 test.describe('待确认队列与确认抽屉', () => {
   test('局部复核共享思考设置并把覆盖参数传给任务', async ({ page }) => {
     const profileName = '局部复核思考配置'
     await createFakeProfile(page, profileName)
-    await importSample(page)
+    await importFile(page, 'sample-utf8.txt', 'TXT')
     await openReader(page)
     await processFirstChapter(page, `${profileName} · fake-model`)
     await page.getByTestId('preview-step-config').click()
@@ -94,7 +54,7 @@ test.describe('待确认队列与确认抽屉', () => {
   test('阅读页入口：标记待确认、锁定未知、撤销，并同步阅读页颜色', async ({ page }) => {
     const profileName = '确认流程提供方 A'
     await createFakeProfile(page, profileName)
-    await importSample(page)
+    await importFile(page, 'sample-utf8.txt', 'TXT')
     await openReader(page)
     await processFirstChapter(page, `${profileName} · fake-model`)
 
@@ -168,7 +128,7 @@ test.describe('待确认队列与确认抽屉', () => {
     // 专用夹具 + 只处理第一章，保证第二章确实没有标注
     const profileName = '空候选提供方'
     await createFakeProfile(page, profileName)
-    await importFile(page, 'sample-review.txt')
+    await importFile(page, 'sample-review.txt', 'TXT')
     await openReader(page, 'sample-review')
     await processFirstChapter(page, `${profileName} · fake-model`)
     await page.getByRole('link', { name: '去阅读' }).click()

@@ -1,10 +1,10 @@
-import { revealProfile } from './profiles'
-import { expect, test, type Download, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-import { confirmChapterRoster, selectAllChapterWindows } from './roster'
+import { importFile, openReader } from './books'
+import { downloadArtifact, generate } from './exports'
+import { createFakeProfile } from './profiles'
+import { processFirstChapter } from './roster'
 
 /**
  * 完整联调（TXT/EPUB 导入 → 处理 → EPUB/HTML 导出 → 下载件离线可读）。
@@ -13,70 +13,15 @@ import { confirmChapterRoster, selectAllChapterWindows } from './roster'
  * 这里不重复导出测试对样张/校验细节的断言，而是把**整条链路**在同一个会话里跑通：
  * 导入 → 本地估算 → 试运行处理 → 导出两种格式 → 下载件真的能离线读。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
 const FULL_FLOW_TEXT = 'sample-full-flow.txt'
-
-async function createProfile(page: Page, name: string, model = 'fake-model') {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(name)
-  await page.selectOption('[data-testid=profile-protocol]', 'fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill(model)
-  await page.getByTestId('profile-save').click()
-  await revealProfile(page, name)
-}
-
-async function importFile(page: Page, fileName: string) {
-  await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  await page.click('[data-testid=import-submit]')
-  await expect(page.getByTestId('import-result')).toContainText('导入完成')
-}
-
-async function openReader(page: Page, title: string) {
-  await page.goto('/library')
-  await page
-    .locator('[data-testid=book-card]', { hasText: title })
-    .getByRole('link', { name: '开始阅读' })
-    .click()
-  await expect(page).toHaveURL(/\/books\/[^/]+\/read/)
-}
-
-async function processFirstChapter(page: Page, profileLabel: string) {
-  await page.getByRole('link', { name: '预览与处理' }).click()
-  await page.getByTestId('preview-profile').selectOption({ label: profileLabel })
-  // 逐句归属前必须先确认本章人物与第一视角主人公。
-  await confirmChapterRoster(page)
-  await page.getByTestId('preview-estimate').click()
-  await expect(page.getByTestId('estimate-summary')).toBeVisible()
-  await selectAllChapterWindows(page)
-  await page.getByTestId('preview-run').click()
-  await expect(page.getByTestId('job-state')).toHaveText('已完成', { timeout: 30_000 })
-}
-
-async function generate(page: Page, format: 'epub' | 'html') {
-  await page.getByTestId(`export-format-${format}`).check()
-  await page.getByTestId('export-generate').click()
-  await expect(page.getByTestId('export-state')).toHaveText('已完成', { timeout: 30_000 })
-}
-
-async function downloadArtifact(page: Page): Promise<Download> {
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByTestId('export-download-link').click(),
-  ])
-  return download
-}
 
 test.describe('完整联调：导入 → 处理 → 导出', () => {
   test('TXT：估算/处理 → HTML 与 EPUB 都能生成、下载并离线可读', async ({ page }) => {
     const profileName = '全流程 TXT 提供方'
-    await createProfile(page, profileName, 'fake-model-full-txt')
+    await createFakeProfile(page, profileName, 'fake-model-full-txt')
     await importFile(page, FULL_FLOW_TEXT)
     await openReader(page, 'sample-full-flow')
-    await processFirstChapter(page, `${profileName} · fake-model-full-txt`)
+    await processFirstChapter(page, `${profileName} · fake-model-full-txt`, { estimate: true })
 
     // 处理结果回到阅读页
     await page.getByRole('link', { name: '去阅读' }).click()
@@ -116,10 +61,10 @@ test.describe('完整联调：导入 → 处理 → 导出', () => {
 
   test('EPUB：导入 → 处理 → EPUB 与 HTML 都能生成并下载', async ({ page }) => {
     const profileName = '全流程 EPUB 提供方'
-    await createProfile(page, profileName, 'fake-model-full-epub')
+    await createFakeProfile(page, profileName, 'fake-model-full-epub')
     await importFile(page, 'original-sample.epub')
     await openReader(page, '原创 ruby/插图样例')
-    await processFirstChapter(page, `${profileName} · fake-model-full-epub`)
+    await processFirstChapter(page, `${profileName} · fake-model-full-epub`, { estimate: true })
 
     await page.getByRole('link', { name: '去阅读' }).click()
     await page.locator('.ndr-chapter').first().click()
