@@ -90,3 +90,27 @@ test('Nova阅读导航调整宽度、收起和窄屏切换保留正文', async (
     await page.screenshot({ path: testInfo.outputPath(`nova-reader-${width}.png`), fullPage: true })
   }
 })
+
+test('书架按需加载其他页面，加载失败保留导航和手动恢复入口', async ({ page }) => {
+  const script = /\/(?:src\/pages\/TaskQueuePage\.tsx|assets\/TaskQueuePage-[^/]+\.js)(?:\?.*)?$/
+  let requests = 0
+  await page.route(script, route => {
+    requests += 1
+    return route.abort('failed')
+  })
+  await page.goto('/library')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await expect(page.getByTestId('import-file-input')).toBeAttached()
+  expect(requests).toBe(0)
+  await nav.getByRole('link', { name: '任务队列' }).click()
+  const reload = page.getByRole('button', { name: '重新加载页面' })
+  await expect(reload).toBeVisible()
+  expect(requests).toBe(1)
+  await expect(page.getByTestId('health-ok')).toBeVisible()
+  await nav.getByRole('link', { name: '书架' }).click()
+  await expect(page.getByTestId('import-file-input')).toBeAttached()
+  await page.unroute(script)
+  await nav.getByRole('link', { name: '任务队列' }).click()
+  await reload.click()
+  await expect(page.getByRole('heading', { name: '任务队列', exact: true })).toBeVisible()
+})
