@@ -32,9 +32,9 @@ function roster(chapter = 'c1', names = ['林舟', '陆欣', '陈阳', '女同�
 const journalKey = (chapter = 'c1') => `ndr:tasks:v1:roster-draft:b1:v1:${chapter}`
 const props = { bookId: 'b1', bookVersionId: 'v1', chapterId: 'c1', profileId: 'profile',
   onConfirmedChange: vi.fn() }
-function mount(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+function mount(client = new QueryClient({ defaultOptions: { queries: { retry: false } } }), profileId = props.profileId) {
   const ui = (chapter = 'c1') => <QueryClientProvider client={client}><MemoryRouter>
-    <CharacterRosterPanel {...props} chapterId={chapter} />
+    <CharacterRosterPanel {...props} profileId={profileId} chapterId={chapter} />
   </MemoryRouter></QueryClientProvider>
   return { client, ui, ...render(ui()) }
 }
@@ -83,6 +83,74 @@ it('preserves same-source manual edits and added people after remount', async ()
   mount()
   expect(await screen.findByTestId('roster-name-p0')).toHaveValue('手动改名')
   expect(screen.getAllByTestId(/^roster-name-user-/)[0]).toHaveValue('手动新增')
+})
+
+it('手动添加第六人会展开名单并聚焦姓名，跨页确认保留草稿与主人公', async () => {
+  const original = roster('c1', ['林舟', '陆欣', '陈阳', '女同学', '店长'])
+  vi.mocked(charactersApi.fetchCharacterRoster).mockResolvedValue(original)
+  vi.mocked(charactersApi.confirmCharacterRoster).mockResolvedValue(original)
+  mount(undefined, '')
+  const first = await screen.findByTestId('roster-name-p0')
+  expect(first).not.toHaveFocus()
+  expect(screen.getByTestId('roster-analyze')).toBeDisabled()
+  fireEvent.change(first, { target: { value: '手动改名' } })
+  fireEvent.click(screen.getByRole('button', { name: '收起本章人物名单' }))
+  fireEvent.click(screen.getByTestId('roster-add-character'))
+  const sixth = screen.getByTestId(/^roster-name-user-/)
+  expect(sixth).toBeVisible()
+  expect(sixth).toHaveFocus()
+  expect(first).not.toBeVisible()
+  const confirm = screen.getByTestId('roster-confirm')
+  expect(confirm).toBeDisabled()
+  fireEvent.change(sixth, { target: { value: '新人物' } })
+  fireEvent.click(screen.getByRole('radio'))
+  fireEvent.click(screen.getByTestId('roster-add-character'))
+  expect(confirm).toBeDisabled()
+  fireEvent.click(screen.getAllByRole('checkbox').at(-1)!)
+  expect(confirm).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }))
+  expect(first).toBeVisible()
+  expect(first).toHaveValue('手动改名')
+  expect(screen.getByText(/已选 6 \/ 7 人 · 主人公 新人物/)).toBeVisible()
+  fireEvent.click(confirm)
+  await waitFor(() => expect(charactersApi.confirmCharacterRoster).toHaveBeenCalledTimes(1))
+  const input = vi.mocked(charactersApi.confirmCharacterRoster).mock.calls[0][2]
+  expect(input.candidates.map(item => item.canonical_name)).toEqual(['手动改名', '陆欣', '陈阳', '女同学', '店长', '新人物'])
+  expect(input.povTempRef).toBe(input.candidates[5].temp_ref)
+  expect(input.expectedVersion).toBe(1)
+  expect(charactersApi.analyzeCharacterRoster).not.toHaveBeenCalled()
+})
+
+it('跨页新增后切章回到第一页，未勾选的人物不能作为主人公', async () => {
+  vi.mocked(charactersApi.fetchCharacterRoster).mockImplementation(async (_, chapter) =>
+    roster(chapter, ['甲', '乙', '丙', '丁', '戊', '己']))
+  const view = mount()
+  await screen.findByTestId('roster-name-p0')
+  fireEvent.click(screen.getByTestId('roster-add-character'))
+  expect(screen.getByTestId(/^roster-name-user-/)).toHaveFocus()
+  view.rerender(view.ui('c2'))
+  await waitFor(() => expect(screen.queryByTestId(/^roster-name-user-/)).not.toBeInTheDocument())
+  expect(screen.getByTestId('roster-name-p0')).toBeVisible()
+  fireEvent.click(screen.getAllByRole('checkbox')[0])
+  expect(screen.getAllByRole('radio')[0]).toBeDisabled()
+  expect(screen.getByTestId('roster-confirm')).toBeDisabled()
+})
+
+it('名单读取失败可重试，恢复名单不会重复启动正在执行的分析', async () => {
+  vi.mocked(charactersApi.fetchCharacterRoster).mockRejectedValueOnce(new Error('暂时读不到名单'))
+  const job = { id: 'running', state: 'RUNNING', created_at: new Date().toISOString() } as JobDetailOut
+  vi.mocked(jobsApi.fetchRecentJobs).mockResolvedValue([job])
+  vi.mocked(booksApi.fetchJob).mockResolvedValue(job)
+  mount()
+  expect(await screen.findByText(/暂时读不到名单/)).toBeVisible()
+  expect(screen.getByTestId('roster-add-character')).toBeDisabled()
+  expect(screen.getByTestId('roster-confirm')).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }))
+  expect(await screen.findByTestId('roster-name-p0')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '收起本章人物名单' }))
+  expect(await screen.findByText(/本章人物分析处理中/)).toBeVisible()
+  expect(screen.getByTestId('roster-analyze')).toBeDisabled()
+  expect(charactersApi.analyzeCharacterRoster).not.toHaveBeenCalled()
 })
 
 it('rejects an obsolete sourced draft when server candidates change even at the same legacy version', async () => {

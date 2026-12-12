@@ -97,7 +97,7 @@ test.describe('预算与故障恢复', () => {
     await page.getByTestId('preview-step-run').click()
     await page.getByTestId('budget-max-input').fill('200000')
     await page.getByTestId('preview-step-results').click()
-    await page.getByRole('button', { name: '展开重新处理此范围' }).click()
+    await page.getByRole('button', { name: '展开重新处理当前选择' }).click()
     await page.getByTestId('preview-recompute').click()
     await expect(page.getByTestId('job-state')).toHaveText('已完成', { timeout: 30_000 })
     await expect(page.getByTestId('annotation-span').first()).toBeAttached()

@@ -1,5 +1,10 @@
 import type { SpeakerLegendItemOut } from '../api/types'
 import { colorForIndex, labelText } from '../styles/palette'
+import { CollapsibleBlock } from './CollapsibleBlock'
+import { PaginatedItems } from './ListPagination'
+import './speakerLegend.css'
+
+const PAGE_SIZE = 5
 
 /**
  * 说话人图例：完全由后端 `legend` 驱动。
@@ -20,18 +25,22 @@ export function SpeakerLegend({ legend, onFocus }: SpeakerLegendProps) {
       </p>
     )
   }
-  return (
-    <ul className="ndr-speaker-legend" data-testid="speaker-legend">
+  const list = (
+    <PaginatedItems label="说话人图例" scope={legend.map(item => item.group_id).join('|')} pageSize={PAGE_SIZE}
+      listTag="ul" className="ndr-speaker-legend">
       {legend.map((item) => {
         const color = colorForIndex(item.color_index)
+        const canLocate = Boolean(onFocus && item.first_quote_id)
+        const details = item.description ? `${item.label}：${item.description}` : item.label
         return (
           <li key={item.group_id} data-testid="speaker-legend-item" data-group-id={item.group_id}>
             <button
               type="button"
               className="ndr-legend-button"
-              onClick={onFocus ? () => onFocus(item) : undefined}
-              disabled={!onFocus}
-              title={`${item.description ? `${item.label}：${item.description}` : item.label}${!onFocus ? '；当前仅展示人物信息。' : ''}`}
+              onClick={() => onFocus?.(item)}
+              disabled={!canLocate}
+              aria-label={canLocate ? `跳到${item.label}的首句对白，共 ${item.quote_count} 句` : undefined}
+              title={canLocate ? details : `${details}；当前仅展示人物信息。`}
             >
               <span
                 className="ndr-legend-swatch"
@@ -40,12 +49,25 @@ export function SpeakerLegend({ legend, onFocus }: SpeakerLegendProps) {
                 aria-hidden="true"
               />
               <span className="ndr-legend-label">{labelText(item.label)}</span>
-              <span className="hint">{item.label}</span>
               <span className="hint">{item.quote_count} 句</span>
             </button>
           </li>
         )
       })}
-    </ul>
+    </PaginatedItems>
+  )
+  return (
+    <div className="ndr-speakers" data-testid="speaker-legend">
+      {legend.length > PAGE_SIZE ? (
+        <CollapsibleBlock title={`说话人图例（${legend.length} 组）`} defaultOpen={false}>
+          {list}
+        </CollapsibleBlock>
+      ) : (
+        <div className="ndr-speakers-inline">
+          <span className="hint">说话人</span>
+          {list}
+        </div>
+      )}
+    </div>
   )
 }

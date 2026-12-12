@@ -1,0 +1,25 @@
+.ndr-roster .ndr-step-heading,
+.ndr-roster .ndr-form-actions,
+.ndr-roster-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.ndr-roster .ndr-step-heading > .ndr-form-actions { margin-left: auto; }
+.ndr-roster > .ndr-form-actions { margin-top: 12px; }
+.ndr-roster .ndr-form-actions .hint,
+.ndr-roster .ndr-character-card .hint { margin: 0; overflow-wrap: anywhere; }
+.ndr-roster .ndr-character-card { grid-template-columns: minmax(0, 1fr); }
+.ndr-roster .ndr-character-card .ndr-radio-row {
+  display: flex;
+  gap: 4px;
+  color: inherit;
+}
+
+.ndr-roster-names {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
+  gap: 8px;
+}
