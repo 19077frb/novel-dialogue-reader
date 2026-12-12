@@ -1,9 +1,18 @@
 """Retry exited workers' local settlement only, never provider dispatch."""
 
+import json
 import threading
 import time
 
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+
 from ..diagnostics import flush_repeats, log_event, log_failure
+from ..domain.enums import JobKind, JobState
+from ..json_values import json_object
+from ..storage.models import Job
+from ..storage.transactions import finish_local_write, sqlite_lock_error
 
 _guard = threading.Lock()
 _pending = {}
@@ -15,6 +24,52 @@ class PendingLocalWrite(Exception):
     def __init__(self, persist):
         super().__init__("模型已返回，正在等待本地保存")
         self.persist = persist
+
+
+def save_returned_receipt(factory, persist, *, job_id):
+    """Keep a returned response in memory across lock waits and pool exhaustion."""
+    def save():
+        finish_local_write(factory, persist, job_id=job_id)
+
+    try:
+        save()
+    except (OperationalError, PoolTimeout) as exc:
+        if isinstance(exc, OperationalError) and not sqlite_lock_error(exc):
+            raise
+        raise PendingLocalWrite(save) from exc
+
+
+def read_job_route(factory, job_id, *, owner):
+    """Only retry the dispatcher's initial read, never any worker code."""
+    for attempt in range(3):
+        try:
+            with factory() as session:
+                row = session.execute(select(Job.kind, Job.state).where(Job.id == job_id)).first()
+                return row or (None, JobState.FAILED)
+        except (OperationalError, PoolTimeout) as exc:
+            if isinstance(exc, OperationalError):
+                if not sqlite_lock_error(exc):
+                    raise
+                if attempt < 2:
+                    time.sleep(0.1 * (attempt + 1))
+                    continue
+            # Pool checkout already waited for the configured timeout.
+            log_failure("job_start_read", job_id, exc, stage="preparing")
+            break
+
+    def pause_if_queued(session):
+        job = session.get(Job, job_id)
+        if (job is not None and job.state is JobState.QUEUED
+                and job.kind not in {JobKind.IMPORT, JobKind.EXPORT}):
+            job.state = JobState.PAUSED
+            progress = json_object(job.progress_json)
+            job.progress_json = json.dumps({**progress, "stage": "start_busy"})
+            job.last_error = "启动时数据库繁忙，本次未发出模型请求。请在任务详情恢复。"
+
+    if owner:
+        defer_settlement(factory, job_id,
+                         lambda: finish_local_write(factory, pause_if_queued, job_id=job_id))
+    return None
 
 
 def defer_settlement(factory, job_id, settle):

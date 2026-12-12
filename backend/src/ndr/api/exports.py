@@ -205,6 +205,16 @@ def create_export_route(
     return DataEnvelope(data=data, request_id=current_request_id(request))
 
 
+def _read_artifact(request: Request, session: Session, export_id: str) -> ExportArtifact | None:
+    artifact = session.get(ExportArtifact, export_id)
+    if artifact is not None and artifact.state in {"QUEUED", "RUNNING"}:
+        # Recovery owns its own transaction. Never wait for a second pool slot.
+        session.close()
+        recover_export(request.app.state.session_factory, request.app.state.settings, export_id)
+        return session.get(ExportArtifact, export_id)
+    return artifact
+
+
 @export_router.get(
     "/{export_id}",
     response_model=DataEnvelope[ExportArtifactOut],
@@ -213,12 +223,9 @@ def create_export_route(
 def get_export_route(
     request: Request, export_id: str, session: Session = Depends(get_session)
 ) -> DataEnvelope[ExportArtifactOut]:
-    artifact = session.get(ExportArtifact, export_id)
+    artifact = _read_artifact(request, session, export_id)
     if artifact is None:
         raise ApiError.not_found("导出产物不存在", export_id=export_id)
-    if artifact.state in {"QUEUED", "RUNNING"}:
-        recover_export(request.app.state.session_factory, request.app.state.settings, export_id)
-        session.refresh(artifact)
     return DataEnvelope(data=_artifact_out(artifact), request_id=current_request_id(request))
 
 
@@ -227,10 +234,7 @@ def download_export_route(
     request: Request, export_id: str, session: Session = Depends(get_session)
 ) -> FileResponse:
     settings = request.app.state.settings
-    artifact = session.get(ExportArtifact, export_id)
-    if artifact is not None and artifact.state in {"QUEUED", "RUNNING"}:
-        recover_export(request.app.state.session_factory, settings, export_id)
-        session.refresh(artifact)
+    artifact = _read_artifact(request, session, export_id)
     if artifact is None or not artifact.relative_path:
         raise ApiError.not_found("导出文件不存在", export_id=export_id)
     if artifact.state != "COMPLETED":

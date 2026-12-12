@@ -24,7 +24,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Bundle, Session, sessionmaker
 
 from ..characters.input_view import IDENTITY_INPUT_VERSION, project_identity_state
@@ -94,6 +93,7 @@ from .expression_pipeline import (
     run_review_pipeline,
     selected,
 )
+from .local_finalization import read_job_route, save_returned_receipt
 from .roster import run_character_roster_job
 from .service import (
     credential_mode_of,
@@ -1367,18 +1367,7 @@ def _dispatch_with_bounded_retry(
                     phase="returned",
                 )
 
-        from ..storage.transactions import finish_local_write
-
-        try:
-            finish_local_write(session_factory, persist_returned, job_id=job_id)
-        except OperationalError as write_error:
-            from ..storage.transactions import sqlite_lock_error
-            from .local_finalization import PendingLocalWrite
-            if not sqlite_lock_error(write_error):
-                raise
-            raise PendingLocalWrite(
-                lambda: finish_local_write(session_factory, persist_returned, job_id=job_id),
-            ) from write_error
+        save_returned_receipt(session_factory, persist_returned, job_id=job_id)
 
         if error is None or error.kind not in AUTO_RETRY_KINDS or index + 1 >= allowed:
             from ..llm.receipt import ProviderResult
@@ -1434,21 +1423,44 @@ def run_job(
     from ..storage.transactions import database_error_detail
     from .dialogue_lifecycle import DIALOGUE_KINDS, acquire, release, settle_interrupted
 
-    with session_factory() as session:
-        job = session.get(Job, job_id)
-        dialogue = job is not None and job.kind in DIALOGUE_KINDS
-        current = job.state if job is not None else JobState.FAILED
-        kind = job.kind.value if job is not None else None
-    if dialogue and not acquire(job_id):
-        log_event("job_worker_skipped", job_id=job_id, kind=kind, state=current.value,
-                  reason_code="worker_already_active")
-        return JobRunOutcome(job_id=job_id, state=current)
+    owner = acquire(job_id)
     started = time.monotonic()
-    result = None
-    dispatch_token = _diagnostic_dispatches.set(0) if dialogue else None
-    log_event("job_worker_start", job_id=job_id, kind=kind, state=current.value,
-              operation="dispatch")
+    result = dispatch_token = kind = None
+    dialogue = False
     try:
+        route = read_job_route(session_factory, job_id, owner=owner)
+        if route is None:
+            return JobRunOutcome(job_id=job_id, state=JobState.RUNNING,
+                                 errors=["数据库繁忙，等待本地状态保存"])
+        job_kind, current = route
+        kind = job_kind.value if job_kind else None
+        if not owner:
+            log_event("job_worker_skipped", job_id=job_id, kind=kind, state=current.value,
+                      reason_code="worker_already_active")
+            return JobRunOutcome(job_id=job_id, state=current)
+        dialogue = job_kind in DIALOGUE_KINDS
+        if dialogue:
+            dispatch_token = _diagnostic_dispatches.set(0)
+        log_event("job_worker_start", job_id=job_id, kind=kind, state=current.value,
+                  operation="dispatch")
+        # Character workers check and claim the job in their own transaction.
+        if not dialogue and job_kind is not None and current in STOP_STATES:
+            return JobRunOutcome(job_id=job_id, state=current)
+        if job_kind is JobKind.CHARACTER_MERGE:
+            from ..characters.auto_merge import run_auto_merge_job
+
+            state, calls = run_auto_merge_job(
+                session_factory, settings, job_id=job_id, credentials=credentials,
+                adapter_factory=adapter_factory,
+            )
+            return JobRunOutcome(job_id=job_id, state=state, calls=calls)
+        if job_kind is JobKind.CHARACTER_ROSTER:
+            roster = run_character_roster_job(
+                session_factory, settings, job_id=job_id, credentials=credentials,
+                adapter_factory=adapter_factory,
+            )
+            return JobRunOutcome(job_id=job_id, state=roster.state, calls=roster.calls,
+                                 errors=list(roster.errors))
         result = _run_job(
             session_factory, settings, job_id=job_id, credentials=credentials,
             adapter_factory=adapter_factory, max_windows=max_windows, policy=policy,
@@ -1499,7 +1511,7 @@ def run_job(
                       cached_windows=result.cached_windows, unknown_runs=result.unknown_runs,
                       reason_code="worker_returned",
                       elapsed_ms=int((time.monotonic() - started) * 1000))
-        if dialogue:
+        if owner:
             release(job_id)
         if dispatch_token is not None:
             _diagnostic_dispatches.reset(dispatch_token)
@@ -1539,34 +1551,6 @@ def _run_job(
         if job.state in STOP_STATES:
             outcome.state = job.state
             return outcome
-        if job.kind is JobKind.CHARACTER_MERGE:
-            # Do not retain the dispatcher read transaction during the model call.
-            session.close()
-            from ..characters.auto_merge import run_auto_merge_job
-
-            state, merge_calls = run_auto_merge_job(
-                session_factory,
-                settings,
-                job_id=job_id,
-                credentials=credentials,
-                adapter_factory=adapter_factory,
-            )
-            return JobRunOutcome(job_id=job_id, state=state, calls=merge_calls)
-        if job.kind is JobKind.CHARACTER_ROSTER:
-            session.close()
-            roster_outcome = run_character_roster_job(
-                session_factory,
-                settings,
-                job_id=job_id,
-                credentials=credentials,
-                adapter_factory=adapter_factory,
-            )
-            return JobRunOutcome(
-                job_id=job_id,
-                state=roster_outcome.state,
-                calls=roster_outcome.calls,
-                errors=list(roster_outcome.errors),
-            )
         if not job.book_version_id:
             job.state = JobState.FAILED
             log_event("job_blocked", level=logging.WARNING, job_id=job_id,

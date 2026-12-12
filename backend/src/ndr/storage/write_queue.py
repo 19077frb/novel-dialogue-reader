@@ -21,6 +21,7 @@ from time import monotonic
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import Pool
 from sqlalchemy.sql.elements import TextClause
 
 from ..diagnostics import log_event
@@ -40,6 +41,7 @@ class WriterTurn:
     thread_id: int
     queued_at: float
     acquired_at: float | None = None
+    connected_pool: Pool | None = None
 
 
 def _busy():
@@ -54,26 +56,60 @@ class WriteQueue:
         self._condition = threading.Condition()
         self._waiting = deque()
         self._active = None
+        self._checkout_pool = None
 
-    def acquire(self, job_id=None, *, timeout=WRITE_QUEUE_TIMEOUT):
+    def _eligible_turn(self):
+        if self._checkout_pool is None:
+            return self._waiting[0]
+        # Only a reader holding a connection from this pool can unblock the head.
+        return next((t for t in self._waiting if t.connected_pool is self._checkout_pool), None)
+
+    def _connect_head(self, session, turn):
+        # Borrow only at the head. Taking a writer turn first can deadlock with
+        # readers upgrading to writers, but prefetching for all waiters starves reads.
+        self._checkout_pool = session.get_bind().engine.pool
+        if self._eligible_turn() is not None:
+            self._condition.notify_all()
+        self._condition.release()
+        try:
+            connection = session.connection()
+        finally:
+            self._condition.acquire()
+            self._checkout_pool = None
+        turn.connected_pool = connection.engine.pool
+
+    def acquire(self, job_id=None, *, timeout=WRITE_QUEUE_TIMEOUT, session=None):
         turn = WriterTurn(job_id, threading.get_ident(), monotonic())
+        deadline = turn.queued_at + timeout
+        if session is not None:
+            turn.connected_pool = session.info.get("ndr_connected_pool")
         with self._condition:
             # A second session on the same thread cannot wait for itself to commit.
-            if self._active and self._active.thread_id == turn.thread_id:
+            if ((self._active and self._active.thread_id == turn.thread_id)
+                    or (self._waiting and self._waiting[0].thread_id == turn.thread_id)):
                 log_event("write_queue_nested_session", level=logging.WARNING, job_id=job_id)
                 raise _busy()
             self._waiting.append(turn)
             with _progress_guard:
                 _progress[turn] = "write_queue_waiting"
             try:
-                while self._active is not None or self._waiting[0] is not turn:
-                    remaining = timeout - (monotonic() - turn.queued_at)
+                while True:
+                    if self._active is None and self._eligible_turn() is turn:
+                        if session is None or turn.connected_pool is not None:
+                            break
+                        # Checkout has its own timeout. Preserve the remaining
+                        # queue budget if an upgrading reader is still writing.
+                        started = monotonic()
+                        self._connect_head(session, turn)
+                        deadline += monotonic() - started
+                        continue
+                    remaining = deadline - monotonic()
                     if remaining <= 0:
                         log_event("write_queue_timeout", level=logging.WARNING, job_id=job_id,
                                   wait_ms=int(timeout * 1000), depth=len(self._waiting))
                         raise _busy()
                     self._condition.wait(remaining)
-                self._waiting.popleft()
+                self._waiting.remove(turn)
                 self._active = turn
                 turn.acquired_at = monotonic()
                 with _progress_guard:
@@ -132,13 +168,12 @@ def reserve_write(session, *, job_id=None):
     queue = queue_for_engine(getattr(bind, "engine", bind))
     if queue is None:
         return
-    turn = queue.acquire(job_id or _job_context.get())
+    turn = queue.acquire(job_id or _job_context.get(), session=session)
     try:
-        # Ensure close/rollback can release even if no SQL was reached.
-        if not session.in_transaction():
-            session.begin()
         session.info["ndr_writer_turn"] = (queue, turn)
-        if not event.contains(session, "after_transaction_end", _release_root):
+        if not isinstance(session, QueuedSession) and not event.contains(
+            session, "after_transaction_end", _release_root,
+        ):
             event.listen(session, "after_transaction_end", _release_root)
     except BaseException:
         session.info.pop("ndr_writer_turn", None)
@@ -146,15 +181,23 @@ def reserve_write(session, *, job_id=None):
         raise
 
 
+class QueuedSession(Session):
+    """Catch ORM/Core writes outside explicit application write contexts."""
+
+
+@event.listens_for(QueuedSession, "after_begin")
+def _remember_pool(session, transaction, connection):
+    # session.in_transaction() is also true after add() without a connection.
+    session.info["ndr_connected_pool"] = connection.engine.pool
+
+
+@event.listens_for(QueuedSession, "after_transaction_end")
 def _release_root(session, transaction):
     if transaction.parent is None:
+        session.info.pop("ndr_connected_pool", None)
         reserved = session.info.pop("ndr_writer_turn", None)
         if reserved:
             reserved[0].release(reserved[1])
-
-
-class QueuedSession(Session):
-    """Catch ORM/Core writes outside explicit application write contexts."""
 
 
 @event.listens_for(QueuedSession, "before_flush")

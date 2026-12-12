@@ -43,6 +43,7 @@ from ..storage.models import BookVersion, Chapter, InferenceRun, Job
 from ..storage.retention_policy import apply_completed_job_retention
 from ..storage.transactions import database_error_detail, finish_local_write, sqlite_lock_error
 from ..storage.write_queue import writer_job_scope
+from .local_finalization import save_returned_receipt
 
 ROSTER_MAX_TOKENS = 2000
 _ACTIVE = set()
@@ -432,15 +433,7 @@ def _run_character_roster_job(
                                  elapsed_ms=elapsed_ms, phase="returned")
             run.elapsed_ms = elapsed_ms
             run.usage_json = _attempt_usage_json(raw)
-        try:
-            finish_local_write(session_factory, persist_returned, job_id=job_id)
-        except OperationalError as write_error:
-            if not sqlite_lock_error(write_error):
-                raise
-            from .local_finalization import PendingLocalWrite
-            raise PendingLocalWrite(
-                lambda: finish_local_write(session_factory, persist_returned, job_id=job_id),
-            ) from write_error
+        save_returned_receipt(session_factory, persist_returned, job_id=job_id)
         call_stage = "validation"
         payload = {
             key: value
