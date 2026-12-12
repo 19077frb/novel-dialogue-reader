@@ -1248,7 +1248,7 @@ def parse_epub(
             canonical_cursor += len(text)
             end_cp = canonical_cursor
 
-            payload = {"text": text}
+            payload = {}
             if block.node_type is ContentNodeType.HEADING:
                 payload["level"] = block.level or 1
             if block.ruby:
@@ -1268,7 +1268,7 @@ def parse_epub(
                 ordinal=counter,
                 start_cp=start_cp,
                 end_cp=end_cp,
-                tree_json=json.dumps(payload, ensure_ascii=False),
+                tree_json=json.dumps(payload, ensure_ascii=False) if payload else "{}",
             )
             counter += 1
             chapter_nodes.append(node)

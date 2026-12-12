@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
+from itertools import islice
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import Table, func, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -210,8 +212,7 @@ def persist_parsed(
                 version.toc_json = json.dumps(bind_toc(parsed, stored_chapters), ensure_ascii=False)
             else:
                 version.toc_json = "[]"
-            _insert_nodes(session, parsed, chapter_ids)
-            _insert_mappings(session, version, parsed, chapter_ids)
+            _insert_document_rows(session, version.id, parsed, chapter_ids)
             _insert_resources(session, version, parsed)
             session.flush()
             book.active_version_id = version.id
@@ -411,46 +412,46 @@ def _insert_chapters(session: Session, version: BookVersion, parsed: ParsedBook)
     return [row.id for row in rows]
 
 
-def _insert_nodes(session: Session, parsed: ParsedBook, chapter_ids: list[str]) -> None:
-    for node in parsed.nodes:
-        session.add(
-            ContentNode(
-                chapter_id=chapter_ids[node.chapter_ordinal],
-                node_id=node.node_id,
-                node_type=node.node_type,
-                ordinal=node.ordinal,
-                tree_json=node.tree_json,
-                start_cp=node.start_cp,
-                end_cp=node.end_cp,
-            )
-        )
-
-
-def _insert_mappings(
-    session: Session,
-    version: BookVersion,
-    parsed: ParsedBook,
-    chapter_ids: list[str],
+def _insert_document_rows(
+    session: Session, version_id: str, parsed: ParsedBook, chapter_ids: list[str],
 ) -> None:
-    for mapping in parsed.mappings:
-        session.add(
-            TextMapping(
-                book_version_id=version.id,
-                chapter_id=(
-                    chapter_ids[mapping.chapter_ordinal]
-                    if mapping.chapter_ordinal is not None
-                    else None
-                ),
-                node_id=mapping.node_id,
-                ordinal=mapping.ordinal,
-                canonical_start_cp=mapping.canonical_start_cp,
-                canonical_end_cp=mapping.canonical_end_cp,
-                source_href=mapping.source_href,
-                source_text_start_cp=mapping.source_text_start_cp,
-                source_text_end_cp=mapping.source_text_end_cp,
-                synthetic=mapping.synthetic,
-            )
+    # 章节主键已生成。逐批执行保留列默认值，避免整本书的 ORM 对象积压到 flush。
+    def write(table: Table, rows: Iterator[dict[str, object]]) -> None:
+        statement = table.insert()
+        while batch := list(islice(rows, 500)):
+            session.execute(statement, batch)
+
+    write(ContentNode.__table__, (
+        dict(
+            chapter_id=chapter_ids[node.chapter_ordinal],
+            node_id=node.node_id,
+            node_type=node.node_type,
+            ordinal=node.ordinal,
+            tree_json=node.tree_json,
+            start_cp=node.start_cp,
+            end_cp=node.end_cp,
         )
+        for node in parsed.nodes
+    ))
+    write(TextMapping.__table__, (
+        dict(
+            book_version_id=version_id,
+            chapter_id=(
+                chapter_ids[mapping.chapter_ordinal]
+                if mapping.chapter_ordinal is not None
+                else None
+            ),
+            node_id=mapping.node_id,
+            ordinal=mapping.ordinal,
+            canonical_start_cp=mapping.canonical_start_cp,
+            canonical_end_cp=mapping.canonical_end_cp,
+            source_href=mapping.source_href,
+            source_text_start_cp=mapping.source_text_start_cp,
+            source_text_end_cp=mapping.source_text_end_cp,
+            synthetic=mapping.synthetic,
+        )
+        for mapping in parsed.mappings
+    ))
 
 
 def _insert_resources(session: Session, version: BookVersion, parsed: ParsedBook) -> None:

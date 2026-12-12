@@ -10,12 +10,22 @@ import hashlib
 import io
 import json
 import zipfile
+from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
+from fixtures.database import counted_queries
 from fixtures.epub_factory import build_epub, minimal_spec
 from ndr.app import create_app
 from ndr.config import Settings
+from ndr.ingest.service import persist_parsed
+from ndr.ingest.txt import parse_txt
+from ndr.storage.engine import create_session_factory
+from ndr.storage.models import Book, ContentNode, TextMapping
+from ndr.storage.transactions import transaction
 
 SAMPLE = (
     "第一章 雨夜\n"
@@ -82,6 +92,8 @@ def test_import_txt_then_read_whole_book(migrated_client: TestClient) -> None:
     content = migrated_client.get(f"/api/books/{data['book_id']}/content").json()["data"]
     assert content["canonical_length_cp"] == len(SAMPLE)
     assert [node["text"] for node in content["nodes"]] == _lines(SAMPLE)
+    assert all(node["payload"]["text"] == node["text"] for node in content["nodes"])
+    assert content["nodes"][0]["payload"]["level"] == 1
     assert content["next_cursor"] is None
     # 原文没有丢字、没有替换符，节点范围能切回原文。
     assert all("\ufffd" not in node["text"] for node in content["nodes"])
@@ -95,6 +107,41 @@ def test_import_txt_then_read_whole_book(migrated_client: TestClient) -> None:
         "少年没有回答。",
         "「……谢谢。」她低声说。",
     ]
+
+
+def test_new_nodes_omit_duplicate_text_and_old_payloads_survive(migrated_client: TestClient) -> None:
+    data = _import(migrated_client, SAMPLE.encode()).json()["data"]
+    with migrated_client.app.state.session_factory.begin() as session:
+        nodes = session.scalars(select(ContentNode).order_by(ContentNode.start_cp)).all()
+        assert all("text" not in json.loads(node.tree_json) for node in nodes)
+        legacy = {"text": _lines(SAMPLE)[1], "custom": "kept"}
+        nodes[1].tree_json = json.dumps(legacy)
+    with counted_queries(migrated_client.app.state.engine) as queries:
+        page = migrated_client.get(f"/api/books/{data['book_id']}/content").json()["data"]
+    # 整页一次取回，不为每个段落重复读取章节标题、路径或时间戳。
+    node_query, = [sql for sql in queries if "FROM content_nodes" in sql]
+    assert not any(field in node_query for field in ("chapters.title", "source_href", "created_at"))
+    assert page["nodes"][1]["payload"] == legacy
+
+
+def test_batched_insert_is_atomic_and_preserves_blank_lines(migrated_settings, migrated_engine):
+    factory = create_session_factory(migrated_engine)
+    raw = ("第一章\r\n" + "正文🐈\r\n\r\n" * 1000).encode()
+    parsed = parse_txt(raw)
+    # 在最后一批触发节点唯一约束，之前的批次及文件都要随之回退。
+    invalid = replace(parsed, nodes=(*parsed.nodes, parsed.nodes[0]))
+    with pytest.raises(IntegrityError), transaction(factory) as session:
+        persist_parsed(session, migrated_settings, filename="many.txt", raw=raw, parsed=invalid)
+    assert not any((migrated_settings.data_dir / "books").rglob("canonical.txt"))
+    with transaction(factory) as session:
+        assert session.scalar(select(Book.id)) is None
+        persist_parsed(session, migrated_settings, filename="many.txt", raw=raw, parsed=parsed)
+        assert session.scalar(select(func.count()).select_from(ContentNode)) == 1001
+        assert session.scalar(select(func.count()).select_from(TextMapping)) == 2001
+        last = session.scalar(select(TextMapping).where(TextMapping.ordinal == 2000))
+        assert last.node_id is None and last.synthetic
+        assert last.canonical_end_cp == len(parsed.canonical_text)
+        assert last.source_text_start_cp == last.source_text_end_cp == raw.decode().rindex("\r\n")
 
 
 def test_wrong_encoding_is_reported_and_no_book_is_created(migrated_client: TestClient) -> None:
@@ -259,6 +306,10 @@ def test_content_pagination_and_range_validation(migrated_client: TestClient) ->
         "少年没有回答。",
         "「……谢谢。」她低声说。",
     ]
+    third_page = migrated_client.get(
+        f"/api/books/{book_id}/content", params={"limit": 2, "cursor": second_page["next_cursor"]}
+    ).json()["data"]
+    assert [(node["chapter_ordinal"], node["ordinal"]) for node in third_page["nodes"]] == [(1, 0), (1, 1)]
 
     invalid = migrated_client.get(
         f"/api/books/{book_id}/content", params={"start_cp": 10, "end_cp": 5}
