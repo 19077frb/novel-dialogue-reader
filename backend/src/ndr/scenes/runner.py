@@ -78,12 +78,31 @@ def _reference_aliases(window) -> tuple[dict[str, str], dict[str, str]]:  # noqa
     return stable_to_alias, {alias: stable for stable, alias in stable_to_alias.items()}
 
 
+def _can_wrap_singletons(raw: Mapping, references: set[str]) -> bool:
+    # Never turn a malformed reply into an executable merge/split. The 1.0
+    # validator checks label evidence, but not scene or declaration evidence.
+    if raw.get("identity_proposals"):
+        return False
+    for key in ("scene_updates", "gap_decisions", "new_speakers"):
+        items = raw.get(key, [])
+        for item in items if isinstance(items, list) else [items]:
+            if not isinstance(item, Mapping):
+                continue
+            evidence = item.get("evidence_refs", [])
+            refs = evidence if isinstance(evidence, list) else [evidence]
+            if any(not isinstance(ref, str) or ref not in references for ref in refs):
+                return False
+    return True
+
+
 def _restore_output_references(raw: Any, window) -> Any:  # noqa: ANN001
     """把模型使用的 Q/G/E 短引用还原为数据库稳定 ID。"""
 
     if not isinstance(raw, Mapping):
         return raw
-    _stable_to_alias, alias_to_stable = _reference_aliases(window)
+    stable_to_alias, alias_to_stable = _reference_aliases(window)
+    can_wrap = _can_wrap_singletons(raw, stable_to_alias.keys() | alias_to_stable.keys())
+    wrapped = False
 
     def restore(value: Any) -> Any:
         return alias_to_stable.get(str(value), value) if isinstance(value, str) else value
@@ -97,8 +116,16 @@ def _restore_output_references(raw: Any, window) -> Any:  # noqa: ANN001
         "identity_proposals": (),
     }
     for collection, scalar_fields in field_map.items():
+        items = payload.get(collection, [])
+        if can_wrap and isinstance(items, Mapping):
+            items = [items]
+            wrapped = True
+        if not isinstance(items, list):
+            # Leave malformed collections to schema validation. Other lists
+            # can still contain usable short references.
+            continue
         normalized: list[Any] = []
-        for item in payload.get(collection, []) or []:
+        for item in items:
             if not isinstance(item, Mapping):
                 normalized.append(item)
                 continue
@@ -106,18 +133,28 @@ def _restore_output_references(raw: Any, window) -> Any:  # noqa: ANN001
             for field_name in scalar_fields:
                 if field_name in record:
                     record[field_name] = restore(record[field_name])
-            if isinstance(record.get("evidence_refs"), list):
-                record["evidence_refs"] = [restore(ref) for ref in record["evidence_refs"]]
+            evidence = record.get("evidence_refs")
+            if can_wrap and isinstance(evidence, str):
+                evidence = [evidence]
+                wrapped = True
+            if isinstance(evidence, list):
+                record["evidence_refs"] = [restore(ref) for ref in evidence]
             normalized.append(record)
         payload[collection] = normalized
     if isinstance(payload.get("needs_context"), list):
         payload["needs_context"] = [restore(ref) for ref in payload["needs_context"]]
+
+    if any(not isinstance(payload[key], list)
+           for key in ("scene_updates", "gap_decisions", "new_speakers", "labels")):
+        return payload
 
     # DeepSeek 偶尔把 after_gap_id 原样填进 starts_at_quote_id。若两者确实是
     # 同一个已发送 Gap，可由位置唯一推出 Gap 后第一条目标对白，无需再次付费重试。
     fragments = {str(item.fragment_id): item for item in window.fragments}
     targets = set(str(item) for item in window.target_quote_ids)
     reference_repairs: list[str] = []
+    if wrapped:
+        reference_repairs.append("已将模型返回的单个项目按单项列表校验。")
     deferred_gaps: set[str] = set()
     for update in payload.get("scene_updates", []) or []:
         if not isinstance(update, dict):
@@ -179,11 +216,11 @@ def _restore_output_references(raw: Any, window) -> Any:  # noqa: ANN001
         payload["scene_updates"] = [
             update
             for update in payload["scene_updates"]
-            if not isinstance(update, dict) or update.get("after_gap_id") not in deferred_gaps
+            if not isinstance(update, dict) or str(update.get("after_gap_id")) not in deferred_gaps
         ]
         payload["gap_decisions"] = [
             {**decision, "decision": "CONTINUE"}
-            if isinstance(decision, dict) and decision.get("gap_id") in deferred_gaps
+            if isinstance(decision, dict) and str(decision.get("gap_id")) in deferred_gaps
             else decision
             for decision in payload["gap_decisions"]
         ]

@@ -76,6 +76,18 @@ describe('JobPanel', () => {
     expect(await screen.findByTestId('job-state')).toHaveTextContent(label)
     expect(screen.getByText(message)).toBeInTheDocument()
   })
+  it('区分无有效输出与手动暂停，等待确认计费后再继续', async () => {
+    vi.mocked(booksApi.fetchJob).mockResolvedValue({ ...JOB, state: 'PAUSED',
+      progress: { stage: 'output_rejected' }, last_error: '本窗口没有可用结果' })
+    vi.mocked(jobsApi.fetchJobRecovery).mockResolvedValue({ ...RECOVERY, state: 'PAUSED',
+      summary: '已保留完成的窗口', actions: [{ action: 'resume', label: '继续处理剩余窗口',
+        detail: '重新调用模型', paid: true, endpoint: 'POST /api/jobs/{id}/resume' }] })
+    renderWithProviders(<JobPanel jobId="j1" />)
+    expect(await screen.findByTestId('job-state')).toHaveTextContent('已暂停，等待重试')
+    expect(screen.getByText('本窗口没有可用结果')).toBeVisible()
+    expect(await screen.findByRole('button', { name: '继续处理剩余窗口（可能计费）' })).toBeEnabled()
+    expect(jobsApi.resumeJob).not.toHaveBeenCalled()
+  })
   it('显示执行已退出而正在保存本地状态的提示', async () => {
     vi.mocked(booksApi.fetchJob).mockResolvedValue({ ...JOB, state: 'RUNNING',
       progress: { stage: 'local_finalization_pending' } })

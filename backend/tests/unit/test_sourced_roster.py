@@ -7,6 +7,7 @@ from ndr.characters.facts import OriginalIdentitySnapshot
 from ndr.llm.sourced_roster import (
     compile_isolated_sourced_roster,
     compile_sourced_roster,
+    normalize_roster,
     original_lines,
 )
 
@@ -214,6 +215,38 @@ def test_damaged_identity_block_cannot_destroy_independent_person(damage):
     assert [p.temp_ref for p in output.characters] == ["c1"]
     assert set(facts) == {"c1"}
     assert diagnostic["isolated_characters"] == 1
+
+
+@pytest.mark.parametrize("kind", [[], {"name": "name"}])
+def test_nested_invalid_kind_does_not_escape_identity_isolation(kind):
+    payload = proposal()
+    bad = deepcopy(payload["characters"][0])
+    bad["temp_ref"] = "bad"
+    bad["facts"][0]["kind"] = kind
+    payload["characters"].insert(0, bad)
+    _, facts, diagnostics = compile_isolated(payload)
+    assert set(facts) == {"c1"} and diagnostics["isolated_indices"] == [1]
+
+
+@pytest.mark.parametrize("payload", [{}, {"characters": None}, {"characters": {}},
+                                     {"characters": ""}, {"characters": "[]"}])
+def test_missing_or_damaged_people_are_never_a_successful_empty_roster(payload):
+    with pytest.raises(ValueError):
+        compile_isolated(normalize_roster(payload))
+
+
+def test_singleton_fields_preserve_proof_and_reject_ambiguous_evidence():
+    payload = proposal()
+    person = payload["characters"][0]
+    person.update(aliases="小舟", evidence_refs="L3", pov_evidence_refs="L3")
+    person["facts"][1].pop("evidence_refs")
+    person["facts"][1]["refs"] = "L4"
+    before = deepcopy(payload)
+    assert compile_isolated(normalize_roster(payload)) == compile_isolated(proposal())
+    assert payload == before
+    person["facts"][1]["evidence_refs"] = ["L3"]
+    with pytest.raises(ValueError):
+        compile_isolated(normalize_roster(payload))
 
 
 @pytest.mark.parametrize("key", ["temp_ref", "character_id"])

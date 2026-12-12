@@ -22,6 +22,7 @@ from ndr.llm.adapters.anthropic_messages import AnthropicMessagesAdapter
 from ndr.llm.errors import KIND_TO_CODE, ProviderError, ProviderErrorKind
 from ndr.llm.prompts.connection import ECHO_OBJECT
 from ndr.storage.models import InferenceRun
+from ndr.storage.run_archive import decode_archive, encode_archive
 from ndr.storage.transactions import transaction
 
 VALID_BODY = {
@@ -296,6 +297,109 @@ def test_connection_accepts_fenced_json_and_leaves_token_room() -> None:
     assert json.loads(seen["body"])["max_tokens"] >= 128
 
 
+@pytest.mark.parametrize("content", [
+    ECHO_OBJECT,
+    {"type": "text", "text": json.dumps(ECHO_OBJECT)},
+    json.dumps(json.dumps(ECHO_OBJECT)),
+    [{"type": "reasoning", "text": '{"labels":["wrong"]}'},
+     {"type": "text", "text": '{"schema_version":"1.0",'},
+     {"type": "output_text", "text": '"labels":[],}'}],
+    [{"text": '{"schema_version":'}, '"1.0","labels":[]}'],
+])
+def test_chat_uses_only_the_complete_answer_and_preserves_receipt(content):
+    calls = []
+    body = {**VALID_BODY, "choices": [{"message": {"content": content}}]}
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json=body)
+
+    adapter = _adapter(handler)
+    assert _run(adapter.test_connection()).ok
+    parsed = _run(adapter.generate_labels({"messages": []}))
+    assert parsed["labels"] == [] and parsed["_usage"]["total_tokens"] == 20
+    assert parsed.receipt["response"] == body and len(calls) == 2
+
+
+@pytest.mark.parametrize(("content", "reason"), [
+    ([{"type": "thinking", "text": "{}"}], "stop"),
+    ({"type": "reasoning", "text": "{}"}, "stop"),
+    ([{"text": "{}"}, {"type": "tool_use"}], "stop"),
+    ([{"text": "{}"}, {"text": None}], "stop"),
+    ("{}", "content_filter"), ("{}", "tool_calls"),
+    ('{"labels":[],}', "length"), (json.dumps("{}"), "length"),
+    ('{"x":"private-credential"', "stop"),
+])
+def test_non_answers_and_truncated_repairs_are_not_results(content, reason):
+    body = {**VALID_BODY, "choices": [{"message": {"content": content}, "finish_reason": reason}]}
+    adapter = _adapter(lambda request: httpx.Response(200, json=body), api_key="private-credential")
+    with pytest.raises(ProviderError) as caught:
+        _run(adapter.generate_labels({"messages": []}))
+    error = caught.value
+    assert error.kind is ProviderErrorKind.INVALID_OUTPUT
+    assert error.details["finish_reason"] == reason and error.details["usage"]["total_tokens"] == 20
+    assert "private-credential" not in json.dumps([error.as_dict, error.receipt])
+
+
+def test_complete_json_at_limit_is_accepted_without_trusting_model_metadata():
+    content = '{"labels":[],"_usage":{},"_retained_format_rows":7,"_reference_repairs":["x"]}'
+    body = {**VALID_BODY, "choices": [{"message": {"content": content}, "finish_reason": "length"}]}
+    adapter = _adapter(lambda request: httpx.Response(200, json=body))
+    result = _run(adapter.generate_labels({"messages": []}))
+    assert set(result) == {"labels", "_usage"}
+    assert result["_usage"]["total_tokens"] == 20 and result.receipt["response"] == body
+
+
+@pytest.mark.parametrize("key", ["1", "e"])
+@pytest.mark.parametrize("protocol", [ChatCompletionsAdapter, AnthropicMessagesAdapter])
+def test_local_credentials_cannot_corrupt_protocol_or_usage(key, protocol):
+    body = VALID_BODY if protocol is ChatCompletionsAdapter else {
+        "stop_reason": "end_turn", "content": [{"type": "text", "text": json.dumps(ECHO_OBJECT)}],
+        "usage": {"input_tokens": 11, "output_tokens": 9},
+    }
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=body)))
+    adapter = protocol(base_url="https://example.invalid", model="fixture", api_key=key, client=client)
+    assert _run(adapter.test_connection()).ok
+    parsed = _run(adapter.generate_labels({"messages": [{"role": "user", "content": "test"}]}))
+    assert parsed["schema_version"] == "1.0" and parsed["_usage"]["total_tokens"] == 20
+
+
+def test_credential_does_not_change_retry_or_billing_fields():
+    body = {**VALID_BODY, "choices": [{"finish_reason": "length", "message": {"content": '{"a":'}}]}
+    adapter = _adapter(lambda _: httpx.Response(200, json=body), api_key="e")
+    with pytest.raises(ProviderError) as caught:
+        _run(adapter.generate_labels({"messages": []}))
+    details = caught.value.details
+    assert details["finish_reason"] == "length" and details["reason_code"] == "invalid_model_json"
+    assert details["usage"]["total_tokens"] == 20
+
+
+@pytest.mark.parametrize("field", ["model", "reasoning", "diagnostics"])
+@pytest.mark.parametrize("invalid", ['"\ud800"', "[" * 500 + "]" * 500, "1e999"])
+def test_malformed_text_and_metadata_keep_serializable_error_and_usage(field, invalid):
+    # Raw wire bytes also cover invalid UTF-16 surrogate escapes inside JSON strings.
+    content = '{"x":' + invalid + '}' if field == "model" else "{}"
+    message = {"content": content, "reasoning_content": "bad" if field == "reasoning" else ""}
+    body = {**VALID_BODY, "choices": [{"message": message}], "extra": "bad" if field == "diagnostics" else ""}
+    wire = json.dumps(body).replace('"bad"', invalid).encode("utf-8", "backslashreplace")
+    adapter = _adapter(lambda _: httpx.Response(200, content=wire))
+    with pytest.raises(ProviderError) as caught:
+        _run(adapter.generate_labels({"messages": []}))
+    error = caught.value
+    assert error.kind is ProviderErrorKind.INVALID_OUTPUT
+    assert error.details["usage"]["total_tokens"] == 20
+    saved = decode_archive(encode_archive({"receipt": error.receipt, "error": error.as_dict}))
+    assert saved["receipt"]["response"] == error.receipt["response"]
+
+
+def test_direct_json_body_cannot_hide_conflicting_keys():
+    wire = '{"choices":[{"message":{"content":{"labels":null,"labels":[]}}}]}'
+    adapter = _adapter(lambda _: httpx.Response(200, text=wire))
+    with pytest.raises(ProviderError) as caught:
+        _run(adapter.generate_labels({"messages": []}))
+    assert caught.value.details["reason_code"] == "invalid_response_json"
+
+
 def test_profile_timeout_override_is_local_and_effective() -> None:
     """`params.timeout_seconds` 是本地覆盖：既生效，又不会被发进请求体。"""
 
@@ -486,6 +590,7 @@ def test_truncated_json_reports_finish_reason_and_honours_max_tokens_override() 
     assert error.kind is ProviderErrorKind.INVALID_OUTPUT
     assert error.details["finish_reason"] == "length"
     assert "截断" in error.message
+    assert error.details["requested_max_tokens"] == 64000 and "重试会自动" not in error.message
     assert error.details["usage"]["output_tokens"] == 16000  # 失败也保留真实用量
     assert json.loads(seen["body"])["max_tokens"] == 64000  # override 优先于 profile 的 16000
 

@@ -50,6 +50,51 @@ def test_returned_primary_can_resume_without_resending(fake_provider_client, mon
     assert result.calls == 0
 
 
+def test_upgrade_replays_saved_correction_before_newly_repairable_primary(
+    fake_provider_client, monkeypatch,
+):
+    from ndr.llm import expression_recovery
+    from ndr.storage.models import Annotation, BookCharacter, SpeakerGroup
+
+    client = fake_provider_client
+    create, factory = prepare(client)
+    job_id = create("corrected-before-upgrade")["id"]
+    with transaction(factory) as session:
+        session.get(Job, job_id).budget_json = json.dumps({
+            "max_format_retries": 1, "max_recheck_rounds": 0,
+        })
+
+    class SingletonFirst(StageAdapter):
+        async def generate_labels(self, request):
+            result = await super().generate_labels(request)
+            if len(self.calls) == 1:
+                result["labels"] = result["labels"][0]
+            return result
+
+    adapter = SingletonFirst(["林舟", "许晴"])
+    apply = scheduler._apply_payload
+
+    def interrupt_correction(*args, **kwargs):
+        if len(adapter.calls) == 2:
+            raise RuntimeError("local write interrupted")
+        return apply(*args, **kwargs)
+
+    with monkeypatch.context() as old:
+        old.setattr(expression_recovery, "normalize_expression_lists", lambda raw: raw)
+        old.setattr(scheduler, "_apply_payload", interrupt_correction)
+        assert run_with_adapter(client, job_id, adapter).state is JobState.FAILED
+    with transaction(factory) as session:
+        stored = session.get(Job, job_id)
+        assert len(next(iter(json.loads(stored.checkpoint_json)["dialogue_receipts"].values()))) == 2
+        stored.state = JobState.QUEUED
+    result = run_with_adapter(client, job_id, adapter)
+    assert result.state is JobState.COMPLETED and result.calls == 0 and len(adapter.calls) == 2
+    with factory() as session:
+        annotation = session.scalar(select(Annotation))
+        speaker = session.get(SpeakerGroup, annotation.speaker_id)
+        assert session.get(BookCharacter, speaker.character_id).canonical_name == "许晴"
+
+
 def test_adapter_crash_keeps_unknown_without_resending(fake_provider_client):
     client = fake_provider_client
     create, factory = prepare(client)

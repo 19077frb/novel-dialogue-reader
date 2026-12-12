@@ -99,10 +99,32 @@ def test_duplicate_dependency_cannot_keep_only_one_valid_member():
     assert pending.original_plan.groups == ((1, 2),)
 
 
+@pytest.mark.parametrize("bad", [None, [], [None], [person(), None], "damaged"])
+def test_damaged_group_does_not_delete_or_reject_an_independent_repair(bad):
+    plan = prepare([person("a", line="L999"), person("b", "陆欣", "L999")])
+    groups = [{"indices": [1], "characters": bad},
+              {"indices": [2], "characters": person("b", "陆欣", "L3")}]
+    output, facts, pending, details = compile(plan, groups)
+    assert [p.temp_ref for p in output.characters] == ["b"]
+    assert facts["b"][0].source_ref == "repair-run"
+    assert pending.groups == ((1,),) and details["successful_groups"] == [[2]]
+    with pytest.raises(ValueError):
+        compile(plan, groups, recover_shapes=False)
+
+
 def test_whole_roster_cross_group_conflict_remains_strict():
     plan = prepare([person(), person("bad", "陆欣", "L999")])
     with pytest.raises(ValueError, match="引用重复"):
         compile(plan, [group([2], person("c1", "陆欣", "L3"))])
+
+
+@pytest.mark.parametrize("key,value", [("temp_ref", "same"), ("character_id", "old")])
+def test_broken_member_cannot_hide_cross_group_conflicts(key, value):
+    plan = prepare([person("a", line="L999"), person("b", "陆欣", "L999")])
+    a, b = person("a"), person("b", "陆欣", "L3")
+    a[key] = b[key] = value
+    with pytest.raises(ValueError, match="引用重复"):
+        compile(plan, [group([1], a, None), group([2], b)])
 
 
 def test_multiple_repaired_people_in_one_block_keep_sources_and_order_next_round():

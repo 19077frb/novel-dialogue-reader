@@ -41,6 +41,53 @@ class SourcedRosterOutput(RosterOutput):
     characters: list[SourcedRosterCharacter] = Field(max_length=10000)
 
 
+def _evidence_block(raw):
+    block = raw.copy()
+    if "refs" in block and "evidence_refs" not in block:
+        block["evidence_refs"] = block.pop("refs")
+    if isinstance(block.get("evidence_refs"), str):
+        block["evidence_refs"] = [block["evidence_refs"]]
+    return block
+
+
+def normalize_roster(payload):
+    """Restore singletons without changing receipts, order, IDs or evidence values."""
+    if not isinstance(payload, dict):
+        return payload
+    people = payload.get("characters")
+    if isinstance(people, dict):
+        people = [people]
+    if not isinstance(people, list) or len(people) > 10000:
+        return payload
+    normalized = []
+    for raw in people:
+        if not isinstance(raw, dict):
+            normalized.append(raw)
+            continue
+        person = _evidence_block(raw)
+        for key in ("aliases", "pov_evidence_refs"):
+            if key in person and person[key] is None:
+                person[key] = []
+            elif isinstance(person.get(key), str):
+                person[key] = [person[key]]
+        facts = person.get("facts")
+        if isinstance(facts, dict):
+            facts = [facts]
+        if isinstance(facts, list) and len(facts) <= 256:
+            person["facts"] = [_evidence_block(f) if isinstance(f, dict) else f for f in facts]
+        normalized.append(person)
+    return {**payload, "characters": normalized}
+
+
+def identity_references(person):
+    """Reserve identifiable references even if the rest of a person is invalid."""
+    if isinstance(person, dict):
+        for key in ("temp_ref", "character_id"):
+            value = person.get(key)
+            if isinstance(value, str) and value:
+                yield key, value
+
+
 def original_lines(text, start, end):
     if type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(text):
         raise ValueError("人物分析原文范围无效")
@@ -151,11 +198,7 @@ def compile_isolated_sourced_roster(payload, *, original, chapter_start, chapter
     # Top-level protocol errors are not optional diagnostics.
     SourcedRosterOutput.model_validate({**payload, "characters": []})
     lines = original_lines(original.text, chapter_start, chapter_end)
-    duplicates = {}
-    for key in ("temp_ref", "character_id"):
-        counts = Counter(p.get(key) for p in raw_people
-                         if isinstance(p, dict) and isinstance(p.get(key), str) and p.get(key))
-        duplicates[key] = {value for value, count in counts.items() if count > 1}
+    counts = Counter(ref for person in raw_people for ref in identity_references(person))
     diagnostics = {"isolated_characters": 0, "discarded_auxiliary_facts": 0,
                    "discarded_descriptions": 0, "details": [],
                    "isolated_indices": [], "retained_indices": []}
@@ -172,13 +215,12 @@ def compile_isolated_sourced_roster(payload, *, original, chapter_start, chapter
                 raise ValueError("人物块或事实数组无效")
             if not 1 <= len(raw["facts"]) <= 256:
                 raise ValueError("人物事实数量超出范围")
-            if any(isinstance(raw.get(key), str) and raw[key] in duplicates[key]
-                   for key in duplicates):
+            if any(counts[ref] > 1 for ref in identity_references(raw)):
                 raise ValueError("人物引用重复，相关身份块均已隔离")
             person = deepcopy(raw)
             facts = []
             for fact in person["facts"]:
-                if isinstance(fact, dict) and fact.get("kind") in {"description", "relation"}:
+                if isinstance(fact, dict) and fact.get("kind") in ("description", "relation"):
                     try:
                         parsed = RosterFactProposal.model_validate(fact)
                         refs = parsed.evidence_refs

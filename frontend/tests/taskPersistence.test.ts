@@ -8,9 +8,9 @@ vi.mock('../src/api/books', () => ({ ...api, fetchProcessingStatus: vi.fn(), set
 vi.mock('../src/api/jobs', () => ({ ...api, estimateRange: vi.fn(), freshIdempotencyKey: () => crypto.randomUUID() }))
 vi.mock('../src/api/characters', () => ({ fetchCharacterRoster: api.fetchRoster,
   analyzeCharacterRoster: api.analyzeRoster, confirmCharacterRoster: api.confirmRoster }))
-vi.mock('../src/processing/jobCompletion', () => ({
-  TERMINAL_JOB_STATES: new Set(['COMPLETED', 'FAILED', 'PAUSED', 'PARTIAL', 'NEEDS_RECONCILIATION', 'BUDGET_EXHAUSTED']),
-  waitForJobCompletion: (job: never, update: (job: never) => void) => api.waitJob(job, update),
+vi.mock(import('../src/processing/jobCompletion'), async original => ({
+  ...await original(),
+  waitForJobCompletion: api.waitJob,
 }))
 const completed = (id: string, tokens = 10): JobDetailOut => ({ id, kind: 'INFERENCE', state: 'COMPLETED',
   usage: { total_tokens: tokens }, unknown_usage_runs: 0, remaining_windows: 0, windows_total: 0,

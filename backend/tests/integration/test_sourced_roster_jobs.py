@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from fixtures.api import create_fake_profile, import_sample
+from fixtures.jobs import assert_rejected_character_output
 from ndr.characters.facts import read_identity_records, visible_identity_profile
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs.roster import run_character_roster_job
@@ -40,21 +41,28 @@ def run(client, job, payload):
     return result, adapter
 
 
-def test_new_job_writes_original_bound_model_facts_and_old_job_stays_legacy(migrated_client):
+@pytest.mark.parametrize("singleton", [False, True])
+def test_new_job_writes_original_bound_model_facts_and_old_job_stays_legacy(migrated_client, singleton):
     client = migrated_client
     client.app.state.settings.retain_completed_call_details = True
     data, job = prepare(client)
     with client.app.state.session_factory() as session:
         assert json.loads(session.get(Job, job["id"]).range_json)["roster_protocol"] == "sourced-roster-2"
-    result, adapter = run(client, job, response())
+    payload = response()
+    if singleton:
+        person = payload["characters"][0]
+        person.update(aliases=None, facts=person["facts"][0], evidence_refs="L2")
+        payload["characters"] = person
+    result, adapter = run(client, job, payload)
     assert result.state == JobState.COMPLETED
+    assert result.calls == len(adapter.calls) == 1
     assert adapter.calls[0]["payload"]["roster_protocol"] == "sourced-roster-2"
     with client.app.state.session_factory() as session:
         from ndr.storage.run_archive import decode_archive
         saved_run = session.scalar(select(InferenceRun).where(InferenceRun.job_id == job["id"]))
         archive = decode_archive(saved_run.call_archive)
         assert archive["request"] == adapter.calls[0]["payload"]
-        assert archive["adapter_result"]["characters"] == response()["characters"]
+        assert archive["adapter_result"] == payload
         person = session.scalar(select(BookCharacter).where(
             BookCharacter.book_version_id == data["book_version_id"],
         ))
@@ -235,7 +243,8 @@ def test_new_protocol_failure_keeps_charges_and_no_partial_person(migrated_clien
     if change == "bad_line":
         payload["characters"][0]["facts"][0]["evidence_refs"] = ["L99"]
     result, adapter = run(client, job, payload)
-    assert result.state == JobState.FAILED
+    assert result.state == JobState.PAUSED
+    assert_rejected_character_output(client, job["id"])
     with client.app.state.session_factory() as session:
         assert not list(session.scalars(select(BookCharacter).where(
             BookCharacter.book_version_id == data["book_version_id"],
@@ -270,7 +279,7 @@ def test_actual_job_freezes_strict_or_isolated_semantics_and_preserves_diagnosti
     payload["characters"].append(bad)
     result, adapter = run(client, job, payload)
     assert adapter.calls[0]["payload"]["roster_protocol"] == protocol
-    assert result.state == (JobState.COMPLETED if protocol.endswith("2") else JobState.FAILED)
+    assert result.state == (JobState.COMPLETED if protocol.endswith("2") else JobState.PAUSED)
     with client.app.state.session_factory() as session:
         people = list(session.scalars(select(BookCharacter).where(
             BookCharacter.book_version_id == data["book_version_id"],

@@ -13,6 +13,7 @@ from ..storage.models import Job
 from .dialogue_lifecycle import DIALOGUE_KINDS, dialogue_job_is_active
 from .local_finalization import settlement_pending
 from .occupancy import guard_active_target
+from .output_recovery import output_rejected
 from .roster import roster_job_is_active
 
 
@@ -54,6 +55,15 @@ def admit_job_resume(session: Session, settings: Settings, job: Job) -> bool:
             "该人物任务已由新的本章任务接替，请查看新任务",
             details={"job_id": replacement},
         )
+    if output_rejected(job):
+        if job.kind not in DIALOGUE_KINDS:
+            # A new analysis must use a new job. This one has no valid proposal to save.
+            return False
+        # Explicit continuation authorizes a fresh call for this window only.
+        # Keep the original run archive, but don't replay the same rejected chain.
+        window_id = json.loads(job.progress_json)["window_id"]
+        checkpoint.get("dialogue_receipts", {}).pop(window_id, None)
+        job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
     recover_roster_receipt = False
     if job.kind is JobKind.CHARACTER_ROSTER and job.state in {
         JobState.FAILED, JobState.NEEDS_RECONCILIATION, JobState.PAUSED,

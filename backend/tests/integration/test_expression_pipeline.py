@@ -32,6 +32,132 @@ from ndr.storage.models import (
 from ndr.storage.transactions import transaction
 
 
+@pytest.mark.parametrize("shape", ["singleton", "extra_null", "missing", "no_evidence"])
+def test_primary_singletons_and_missing_rows_preserve_valid_proof(fake_provider_client, shape):
+    client = fake_provider_client
+    client.app.state.settings.retain_completed_call_details = True
+    partial = shape in {"missing", "no_evidence"}
+    create, factory = prepare(client, all_quotes=partial)
+    job = create("single-or-missing")
+    with transaction(factory) as session:
+        stored = session.get(Job, job["id"])
+        stored.budget_json = json.dumps({"max_recheck_rounds": 0, "max_format_retries": 1})
+
+    class Mixed(StageAdapter):
+        async def generate_labels(self, request):
+            result = await super().generate_labels(request)
+            first = result["labels"][0]
+            if shape == "no_evidence":
+                first.update(basis="response_link", evidence=[])
+            else:
+                first["evidence"] = first["evidence"][0]
+                result["labels"] = first if shape == "singleton" else [first, None]
+            if partial:
+                result["_usage"] = {"unknown": True}
+            return result
+
+    adapter = Mixed(["林舟"])
+    outcome = run_with_adapter(client, job["id"], adapter)
+    assert outcome.state is JobState.COMPLETED and len(adapter.calls) == 1
+    with factory() as session:
+        from ndr.storage.run_archive import decode_archive
+
+        rows = list(session.scalars(select(Annotation)))
+        assert len(rows) == (2 if partial else 1)
+        assert sum(row.status is AnnotationStatus.ACCEPTED for row in rows) == 1
+        run = session.scalar(select(InferenceRun))
+        original = decode_archive(run.call_archive)["adapter_result"]["labels"]
+        if shape == "no_evidence":
+            assert original[0]["evidence"] == []
+            assert sum(row.status is AnnotationStatus.PROVISIONAL for row in rows) == 1
+        elif shape == "singleton":
+            assert isinstance(original["evidence"], str)
+        else:
+            assert original[-1] is None and isinstance(original[0]["evidence"], str)
+        if partial:
+            assert run.usage_json is None
+            assert session.scalar(select(ResultCache)) is None
+            assert session.scalar(select(ReviewItem)).reason.value == "MODEL_OUTPUT_WARNING"
+
+
+def test_pause_during_invalid_answer_finishes_locally_before_resuming(fake_provider_client):
+    from ndr.jobs.resumption import admit_job_resume
+
+    client = fake_provider_client
+    create, factory = prepare(client, all_quotes=True)
+    job = create("pause-before-retry")
+    with transaction(factory) as session:
+        session.get(Job, job["id"]).budget_json = json.dumps({
+            "max_recheck_rounds": 0, "max_format_retries": 1,
+        })
+
+    class PauseDuringCall(StageAdapter):
+        async def generate_labels(self, request):
+            output = await super().generate_labels(request)
+            output["labels"][0] = None
+            with transaction(factory) as session:
+                session.get(Job, job["id"]).state = JobState.PAUSING
+            return output
+
+    adapter = PauseDuringCall(["林舟"])
+    result = run_with_adapter(client, job["id"], adapter)
+    assert result.state is JobState.PAUSED and len(adapter.calls) == 1
+    with transaction(factory) as session:
+        assert session.scalar(select(JobWindow)).state is JobState.COMPLETED
+        assert session.scalar(select(ReviewItem)).reason.value == "MODEL_OUTPUT_WARNING"
+        assert admit_job_resume(session, client.app.state.settings, session.get(Job, job["id"]))
+    result = run_with_adapter(client, job["id"], adapter)
+    assert result.state is JobState.COMPLETED and len(adapter.calls) == 1
+
+
+@pytest.mark.parametrize("failure", ["truncated", "empty", "null", "bad_row", "timeout"])
+def test_broken_retry_does_not_erase_the_last_usable_proposal(fake_provider_client, failure):
+    client = fake_provider_client
+    client.app.state.settings.retain_completed_call_details = True
+    create, factory = prepare(client, all_quotes=True)
+    job = create("broken-retry")
+    with transaction(factory) as session:
+        stored = session.get(Job, job["id"])
+        stored.budget_json = json.dumps({"max_recheck_rounds": 0, "max_format_retries": 1})
+
+    class BrokenRetry(StageAdapter):
+        async def generate_labels(self, request):
+            result = await super().generate_labels(request)
+            if len(self.calls) == 1:
+                result["labels"][0]["evidence"] = ["UNSENT"]
+            elif failure == "empty":
+                result["labels"] = []
+            elif failure == "null":
+                result["labels"] = [None]
+            elif failure == "bad_row":
+                result["labels"] = [{"q": "Q1", "kind": []}]
+            else:
+                kind = (ProviderErrorKind.TIMEOUT if failure == "timeout"
+                        else ProviderErrorKind.INVALID_OUTPUT)
+                raise ProviderError(kind, failure, details={"usage": result["_usage"]})
+            return result
+
+    adapter = BrokenRetry(["林舟"])
+    outcome = run_with_adapter(client, job["id"], adapter)
+    assert len(adapter.calls) == 2
+    with factory() as session:
+        if failure == "timeout":
+            assert outcome.state is JobState.NEEDS_RECONCILIATION
+            assert session.scalar(select(Annotation)) is None
+            return
+        assert outcome.state is JobState.COMPLETED and outcome.calls == 2
+        runs = list(session.scalars(select(InferenceRun).order_by(InferenceRun.created_at)))
+        first, last = runs
+        assert first.state is InferenceRunState.SUCCEEDED and first.error_code is None
+        assert last.state is InferenceRunState.FAILED and last.error_code == "INVALID_MODEL_OUTPUT"
+        assert sum(json.loads(run.usage_json)["total_tokens"] for run in runs) == 60
+        assert {row.status for row in session.scalars(select(Annotation))} == {
+            AnnotationStatus.ACCEPTED, AnnotationStatus.PROVISIONAL,
+        }
+        assert session.scalar(select(ResultCache)) is None
+        assert "上次结果" in session.get(Job, job["id"]).checkpoint_json
+
+
 def test_format_retry_retains_archived_valid_rows_and_charges_each_call(fake_provider_client):
     client = fake_provider_client
     client.app.state.settings.retain_completed_call_details = True

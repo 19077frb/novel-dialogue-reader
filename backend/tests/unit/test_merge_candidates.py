@@ -124,6 +124,16 @@ def test_same_name_is_no_rename_but_keeps_merge(same_name):
     assert skipped == 0 and issues == []
 
 
+def test_single_source_uses_the_same_conflict_checks_as_lists():
+    single = {**_group(), "source_ids": "C2", "preferred_name": ""}
+    output, skipped, issues = _validated_groups({"groups": single}, _entries())
+    assert skipped == 0 and issues == []
+    assert output.groups[0].source_ids == ["uuid-2"] and output.groups[0].preferred_name is None
+    assert single["source_ids"] == "C2" and single["preferred_name"] == ""
+    with pytest.raises(MergePlanError):
+        _validated_groups({"groups": [single, _group("C2", ["C3"])]}, _entries())
+
+
 @pytest.mark.parametrize("bad", [
     {**_group("C3", ["C4"]), "preferred_name": "未提供姓名"},
     {**_group("C3", ["C4"]), "merged_description": " "},

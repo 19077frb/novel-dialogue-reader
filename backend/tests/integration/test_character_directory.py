@@ -995,7 +995,7 @@ def test_auto_merge_rejects_invalid_plan_atomically_and_keeps_usage(
     else:
         groups[0]["rename_to"] = "不能修改姓名"
     outcome, _ = _run_merge(client, job, groups)
-    assert outcome.state is JobState.FAILED
+    assert outcome.state is (JobState.PAUSED if case == "extra" else JobState.FAILED)
     result = client.get(
         f"/api/books/{ids['book']}/character-directory/auto-merge/{job['id']}"
     ).json()["data"]
@@ -1364,7 +1364,7 @@ def test_auto_merge_rejects_invalid_synthesized_description_without_data_loss(
     if summary is None:
         group.pop("merged_description")
     outcome, adapter = _run_merge(client, job, [group])
-    assert outcome.state is JobState.FAILED
+    assert outcome.state is JobState.PAUSED
     result = client.get(
         f"/api/books/{ids['book']}/character-directory/auto-merge/{job['id']}",
     ).json()["data"]

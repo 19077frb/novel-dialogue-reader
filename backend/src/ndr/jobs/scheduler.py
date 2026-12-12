@@ -42,6 +42,7 @@ from ..domain.enums import (
     InferenceRunState,
     JobKind,
     JobState,
+    QuoteKind,
     ReadingMode,
     SpeakerBasis,
 )
@@ -95,6 +96,7 @@ from .expression_pipeline import (
     selected,
 )
 from .local_finalization import read_job_route, save_returned_receipt
+from .output_recovery import pause_for_output
 from .roster import run_character_roster_job
 from .service import (
     credential_mode_of,
@@ -136,6 +138,7 @@ TERMINAL_STATES = {
     JobState.NEEDS_RECONCILIATION,
 }
 STOP_STATES = TERMINAL_STATES | {JobState.PARTIAL}
+_LABEL_KINDS = frozenset(QuoteKind)
 
 
 @dataclass
@@ -621,9 +624,14 @@ def _apply_payload(
         ):
             payload = payload.model_copy(update={"gap_decisions": []})
         expected_version = "1.1"
-    report = parse_and_validate(
-        payload, _targets_for(window, state), expected_schema_version=expected_version
-    )
+    targets = _targets_for(window, state)
+    recovered_labels = False
+    if allow_partial and compilation is None and not attribution_only:
+        from ..llm.label_recovery import recover_label_output
+
+        report, validation_warnings, recovered_labels = recover_label_output(payload, targets)
+    else:
+        report = parse_and_validate(payload, targets, expected_schema_version=expected_version)
     if not report.ok or report.output is None:
         log_event("dialogue_output_rejected", level=logging.WARNING, job_id=job_id,
                   run_id=run_id, window_id=window.window_id, stage="schema_validation",
@@ -694,7 +702,7 @@ def _apply_payload(
                   error_code=next(iter(result.validation_codes), "invalid_output"))
         return False, result.validation_codes, result.warnings, list(report.warnings)
     retained_rows = raw.get("_retained_format_rows", 0) if isinstance(raw, dict) else 0
-    if not validation_warnings and not retained_rows:
+    if not validation_warnings and not retained_rows and not recovered_labels:
         ResultCacheStore(session).put(
             book_version_id=inputs.book_version_id,
             cache_key=cache_key,
@@ -1802,9 +1810,9 @@ def _run_job(
             else 0,
         )
         planned_reserve = window.budget["total_tokens"] + output_reserve
+        primary_request = _request_payload_for(window=window, state=state)
         actual_prompt_tokens = sum(
-            estimate_tokens(message["content"])
-            for message in _request_payload_for(window=window, state=state)["messages"]
+            estimate_tokens(message["content"]) for message in primary_request["messages"]
         )
         reserve = max(planned_reserve, actual_prompt_tokens + output_reserve)
         max_input = _budget_of(job_snapshot).get("max_input_tokens")
@@ -1815,7 +1823,7 @@ def _run_job(
         pending_receipt = window.window_id in checkpoint.get("dialogue_receipts", {})
         if (
             max_input is not None
-            and spent["input_tokens"] + reserve > int(max_input)
+            and spent["input_tokens"] + (spent["unknown_runs"] + 1) * reserve > int(max_input)
             and not pending_review
             and not pending_receipt
         ):
@@ -1844,13 +1852,15 @@ def _run_job(
         )
         window_adapter = strong_adapter if route.strong else adapter
         window_snapshot = strong_snapshot if route.strong else snapshot
+        saved_correction = None
         if pending_receipt:
             from .dialogue_lifecycle import verify_receipts
 
             with session_factory() as session:
-                verify_receipts(
+                saved_correction = verify_receipts(
                     session, job_id=job_id, window_id=window.window_id,
                     snapshot=window_snapshot, fingerprint_for=_request_fingerprint,
+                    primary=primary_request,
                 )
 
         cache_key = _cache_key_for(
@@ -1865,11 +1875,10 @@ def _run_job(
 
         # 缓存命中：不调用模型，也不新增推理尝试
         with session_factory() as session:
-            cached_result = (
-                None
-                if _range_of(job_snapshot).get("force_reprocess")
-                else ResultCacheStore(session).get(cache_key)
-            )
+            cached_result = None
+            force_reprocess = _range_of(job_snapshot).get("force_reprocess")
+            if not (pending_receipt or pending_review or force_reprocess):
+                cached_result = ResultCacheStore(session).get(cache_key)
         if cached_result is not None:
             try:
                 cached_raw = (
@@ -1973,12 +1982,20 @@ def _run_job(
         retry_max_tokens: int | None = None
         attempt_max_tokens: int | None = None
         window_failed = False
-        format_retry_limit = _format_retry_limit(job_snapshot)
+        previous_proposal = None
+        format_retry_limit = 0 if saved_correction else _format_retry_limit(job_snapshot)
         for attempt in range(1 + format_retry_limit):
             if attempt:
                 with session_factory() as session:
                     job = session.get(Job, job_id)
                     assert job is not None
+                    if job.state is JobState.PAUSING:
+                        row = _window_row(session, job_id, window.window_id)
+                        if row is not None:
+                            row.state = JobState.FAILED
+                        pause_for_output(job, "已按要求停止纠错。" + (correction or ""),
+                                         window_id=window.window_id, windows_done=done, calls=calls)
+                        session.commit()
                     if job.state in STOP_STATES:
                         outcome.state = job.state
                         return outcome
@@ -2059,6 +2076,7 @@ def _run_job(
                 settings=settings,
                 correction=correction,
                 max_tokens_override=attempt_max_tokens,
+                request_payload_override=saved_correction,
             )
 
             if error is None and expression_task is not None and isinstance(raw, dict):
@@ -2140,6 +2158,32 @@ def _run_job(
                 run.elapsed_ms = elapsed_ms
                 row = _window_row(session, job_id, window.window_id)
 
+                usage = (error.details.get("usage") if error else
+                         raw.get("_usage") if isinstance(raw, dict) else None)
+                can_retry = job.state is not JobState.PAUSING and attempt < format_retry_limit and (
+                    expression_task is None or _known_call_usage(usage)
+                )
+                if error is None:
+                    calls += int(not getattr(raw, "restored_attempt", False))
+                elif error.kind is ProviderErrorKind.INVALID_OUTPUT:
+                    calls += int(getattr(error, "dispatch_attempts", 1) > 0)
+
+                # A corrective call can itself be cut off. Settle it independently,
+                # then revalidate the earlier proposal for this exact window below.
+                fallback = previous_proposal is not None and not can_retry and (
+                    error.kind is ProviderErrorKind.INVALID_OUTPUT if error else
+                    not _has_label_rows(raw)
+                )
+                if fallback:
+                    run.state = InferenceRunState.FAILED
+                    run.error_code = "INVALID_MODEL_OUTPUT"
+                    run.usage_json = json.dumps(usage) if _known_call_usage(usage) else None
+                    outcome.unknown_runs += int(run.usage_json is None)
+                    raw, run_id = previous_proposal
+                    run = session.get(InferenceRun, run_id)
+                    error = precompiled_expression = None
+                    usage = raw.get("_usage")
+
                 if error is not None:
                     run.usage_json = _usage_json_from_error(error)
                     if error.kind in {
@@ -2163,13 +2207,7 @@ def _run_job(
                         return outcome
 
                     # 格式/契约类错误按用户配置有限纠错重发。
-                    if (
-                        error.kind is ProviderErrorKind.INVALID_OUTPUT
-                        and attempt < format_retry_limit
-                        and (
-                            expression_task is None or _known_call_usage(error.details.get("usage"))
-                        )
-                    ):
+                    if error.kind is ProviderErrorKind.INVALID_OUTPUT and can_retry:
                         run.state = InferenceRunState.FAILED
                         run.error_code = error.code.value
                         session.commit()
@@ -2193,6 +2231,9 @@ def _run_job(
                             if isinstance(raw_body, str) and raw_body.strip():
                                 snippet = f"；原始输出片段：{raw_body[:160]}"
                         job.last_error = f"{error.code.value}: {error.message}{snippet}"
+                        if error.kind is ProviderErrorKind.INVALID_OUTPUT:
+                            pause_for_output(job, job.last_error, window_id=window.window_id,
+                                             windows_done=done, calls=calls)
                         session.commit()
                         outcome.state = job.state
                         log_event("job_blocked", level=logging.WARNING, job_id=job_id,
@@ -2201,8 +2242,6 @@ def _run_job(
                         window_failed = True
                         break
                 else:
-                    calls += int(not getattr(raw, "restored_attempt", False))
-                    usage = raw.get("_usage") if isinstance(raw, dict) else None
                     known_usage = bool(usage) and not usage.get("unknown")
                     run.usage_json = json.dumps(usage, ensure_ascii=False) if known_usage else None
                     state = _load_state(job)
@@ -2232,17 +2271,15 @@ def _run_job(
                         raw=raw,
                         run_id=run_id,
                         cache_key=cache_key,
-                        allow_partial=attempt >= format_retry_limit,
+                        allow_partial=not can_retry,
                         precompiled_expression=precompiled_expression,
                     )
                     if not ok:
                         run.state = InferenceRunState.FAILED
                         run.error_code = "INVALID_MODEL_OUTPUT"
-                        if (
-                            attempt < format_retry_limit
-                            and "invalid_expression_input" not in codes
-                            and (expression_task is None or _known_call_usage(usage))
-                        ):
+                        if can_retry and "invalid_expression_input" not in codes:
+                            if not isinstance(raw, ReviewedExpression) and _has_label_rows(raw):
+                                previous_proposal = raw, run_id
                             # 记下失败尝试，带着具体问题重发一次（不把窗口标记为终态失败）
                             session.commit()
                             hint = "；".join(messages)[:800] or "；".join(codes)
@@ -2258,6 +2295,11 @@ def _run_job(
                             job.state = JobState.PARTIAL if done else JobState.FAILED
                             problems = "；".join(messages[:3])
                             job.last_error = f"模型输出未通过校验：{codes}；问题：{problems}"
+                            if "invalid_expression_input" not in codes and not isinstance(
+                                raw, ReviewedExpression
+                            ):
+                                pause_for_output(job, job.last_error, window_id=window.window_id,
+                                                 windows_done=done, calls=calls)
                             session.commit()
                             outcome.state = job.state
                             log_event("job_blocked", level=logging.WARNING, job_id=job_id,
@@ -2268,6 +2310,9 @@ def _run_job(
                             break
                     else:
                         run.state = InferenceRunState.SUCCEEDED
+                        run.error_code = None
+                        if fallback:
+                            repair_warnings.append("纠错未返回可用对白，已重新核验并使用上次结果。")
                         if not known_usage:
                             outcome.unknown_runs += 1
                         done += 1
@@ -2431,11 +2476,12 @@ def _retain_format_rows_in_session(session, job_id, window_id, run_id, raw, task
 
     from ..llm.errors import InvalidModelOutput
     from ..llm.expression_compiler import compile_expression_output
-    from ..llm.expression_recovery import retain_valid_retry_rows
+    from ..llm.expression_recovery import normalize_expression_lists, retain_valid_retry_rows
     from ..storage.run_archive import decode_archive
 
     if isinstance(raw, ReviewedExpression):
         return raw  # Explicit review approvals must never be discarded.
+    raw = normalize_expression_lists(raw)
     payload = {k: v for k, v in raw.items() if not str(k).startswith("_")}
     try:
         compile_expression_output(payload, task)
@@ -2460,7 +2506,9 @@ def _retain_format_rows_in_session(session, job_id, window_id, run_id, raw, task
                     or not isinstance(previous, dict)):
                 continue
             previous = {k: v for k, v in previous.items() if not str(k).startswith("_")}
-            payload, rows = retain_valid_retry_rows(payload, previous, task)
+            payload, rows = retain_valid_retry_rows(
+                payload, normalize_expression_lists(previous), task
+            )
             retained.update(rows)
         except (ValueError, TypeError, KeyError):
             continue
@@ -2472,6 +2520,15 @@ def _retain_format_rows_in_session(session, job_id, window_id, run_id, raw, task
     result.update({k: v for k, v in raw.items() if str(k).startswith("_")})
     result["_retained_format_rows"] = len(retained)
     return result
+
+
+def _has_label_rows(raw) -> bool:
+    rows = raw.get("labels") if isinstance(raw, dict) else None
+    return isinstance(rows, list) and any(
+        isinstance(row, dict) and isinstance(row.get("q", row.get("quote_id")), str)
+        and isinstance(row.get("kind"), str) and row["kind"] in _LABEL_KINDS
+        for row in rows
+    )
 
 
 def _known_call_usage(usage) -> bool:
@@ -2504,6 +2561,12 @@ def _dispatch(
     )
     # An adapter cannot mutate the frozen request used by another retry or its ledger hash.
     raw = asyncio.run(adapter.generate_labels(deepcopy(payload)))
+    if isinstance(raw, str):
+        from ..llm.model_json import load_json_object
+
+        raw = {k: v for k, v in load_json_object(raw).items() if not k.startswith("_")}
+    if not isinstance(raw, dict):
+        raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, "模型未返回有效的对白对象")
     if state.production_expression_task is not None:
         return raw
     from ..llm.receipt import ProviderResult

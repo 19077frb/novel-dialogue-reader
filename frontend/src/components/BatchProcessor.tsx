@@ -11,11 +11,10 @@ import {
   fetchCharacterRoster,
 } from '../api/characters'
 import { createJob, estimateRange, freshIdempotencyKey, pauseJob, fetchRecentJobs, dialogueStrategyDisabledReason, preflightDialogue } from '../api/jobs'
-import { TERMINAL_JOB_STATES } from '../processing/jobCompletion'
+import { outputRejected, TERMINAL_JOB_STATES, waitForJobCompletion } from '../processing/jobCompletion'
 import { hasSingleWork } from '../processing/singleWorkflow'
 import type { ChapterOut, EstimateOut, JobDetailOut, ModelProfileOut } from '../api/types'
 import { createTaskLimiter, mapWithConcurrency, inSharedTaskPool } from '../processing/concurrency'
-import { waitForJobCompletion } from '../processing/jobCompletion'
 import { getProcessingPreferences, inferenceOptions, useProcessingPreferences, rosterRepairOptions, estimateRosterTokens } from '../processing/preferences'
 import type { ProcessingPreferences } from '../processing/preferences'
 import { readJournal, writeJournal, removeJournal, withWorkflowLock, assertWorkflowOwnership } from '../processing/journal'
@@ -29,6 +28,11 @@ import { enqueueWork, getAdmissions } from '../processing/workQueue'
 import { assertServiceAvailable, jobServiceErrorCode, observeServiceJob, ServiceBlockedError, serviceBlockReason, submitServiceJob, useServiceBlocks } from '../processing/serviceGate'
 
 class BatchAbortError extends Error {}
+
+function canRetryJob(job: JobDetailOut, tokenLimit: number | null): boolean {
+  if (tokenLimit !== null && job.unknown_usage_runs > 0) return false
+  return job.state === 'FAILED' || outputRejected(job)
+}
 
 function batchJobError(job: JobDetailOut, fallback: string): Error {
   const message = job.last_error || fallback
@@ -188,7 +192,7 @@ export async function restoreBatchProcessing(bookId: string) {
           updateBatchTask(bookId, taskId, job.state === 'COMPLETED' ? 'completed' : cancelled && job.state === 'PAUSED' ? 'cancelled' : 'failed', job.last_error ?? null)
           const current = batchSnapshots.get(bookId) ?? EMPTY_BATCH
           publishBatch(bookId, { tasks: current.tasks.map(item => item.id === taskId ? { ...item,
-            retryable: job.state === 'FAILED' && !(latest.execution.preferences.tokenLimit !== null && job.unknown_usage_runs > 0) } : item) })
+            retryable: canRetryJob(job, latest.execution.preferences.tokenLimit) } : item) })
           if (job.state === 'COMPLETED' && task.type === 'dialogue' && task.state !== 'completed') recordCompletedWindow(bookId, task.chapterId)
         }
         if (TERMINAL_JOB_STATES.has(job.state) && !latest.accounted.includes(job.id)) {
@@ -1171,7 +1175,8 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
       onUsage?.(spent)
       if (tokenLimit !== null && jobUnknown > 0) {
         stopRef.current = true
-        throw new BatchAbortError(`模型没有返回${stage}用量，无法可靠执行 Token 上限，批量处理已停止`)
+        const detail = outputRejected(job) && job.last_error ? `。${job.last_error}` : ''
+        throw new BatchAbortError(`模型没有返回${stage}用量，无法可靠执行 Token 上限，批量处理已停止${detail}`)
       }
       try { checkBudgetReminder() } catch (reason) {
         if (isBatchAbortError(reason)) { stopRef.current = true; abortReason ??= reason }
@@ -1249,8 +1254,8 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
               if (batchShouldStop(bookId, stopRef.current)) throw new BatchAbortError('批量处理已停止，未调用模型。')
             }),
           )
-          retryable = (rosterJob.state === 'FAILED' || rosterJob.state === 'COMPLETED')
-            && !(tokenLimit !== null && rosterJob.unknown_usage_runs > 0)
+          retryable = canRetryJob(rosterJob, tokenLimit) || (rosterJob.state === 'COMPLETED'
+            && !(tokenLimit !== null && rosterJob.unknown_usage_runs > 0))
           recordUsage(rosterJob, '人物识别')
           if (plan.cancelled) {
             if (rosterJob.state === 'NEEDS_RECONCILIATION') throw new Error(rosterJob.last_error || '请求结果不明确，请先查看任务详情。')
@@ -1349,7 +1354,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
                 ),
               }),
             )
-            retryable = dialogueJob.state === 'FAILED' && !(tokenLimit !== null && dialogueJob.unknown_usage_runs > 0)
+            retryable = canRetryJob(dialogueJob, tokenLimit)
             recordUsage(dialogueJob, '对白处理')
             if (plan.cancelled) {
               if (dialogueJob.state === 'NEEDS_RECONCILIATION') throw new Error(dialogueJob.last_error || '请求结果不明确，请先查看任务详情。')

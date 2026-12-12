@@ -132,6 +132,15 @@ def test_text_blocks_are_combined_and_cache_input_is_counted_once():
     assert result["_usage"]["total_tokens"] == 100
 
 
+def test_only_final_text_is_eligible_for_json_repair():
+    text = '```json{"labels":[],}```'
+    result = invoke(lambda request: httpx.Response(200, json=body(text)))
+    assert result["labels"] == [] and result["_usage"]["total_tokens"] == 30
+    with pytest.raises(ProviderError) as caught:
+        invoke(lambda request: httpx.Response(200, json=body(text, stop_reason="max_tokens")))
+    assert caught.value.details["finish_reason"] == "length"
+
+
 @pytest.mark.parametrize("usage", [None, {}, {"output_tokens": 20},
                                   {"input_tokens": 1, "output_tokens": True},
                                   {"input_tokens": 10, "output_tokens": 20,
@@ -146,6 +155,7 @@ def test_missing_or_invalid_usage_stays_unknown(usage):
     {"stop_reason": "max_tokens"}, {"stop_reason": "refusal"},
     {"stop_reason": "tool_use"}, {"stop_reason": "pause_turn"},
     {"content": [{"type": "thinking", "thinking": "private-test-key"}]},
+    {"content": [{"type": [], "text": "{}"}]},
     {"content": [{"type": "tool_use", "input": {}}]}, {"content": "wrong"},
 ])
 def test_non_final_or_non_text_result_keeps_usage_and_redacted_receipt(extra):

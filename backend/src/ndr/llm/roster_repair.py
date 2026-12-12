@@ -13,6 +13,7 @@ from .sourced_roster import (
     SourcedRosterOutput,
     compile_isolated_sourced_roster,
     compile_sourced_roster,
+    identity_references,
 )
 
 REPAIR_VERSION = "roster-repair-1"
@@ -86,14 +87,7 @@ def prepare_roster_repair(payload, *, original, chapter_start, chapter_end,
 
     dependencies = {}
     for index in failed:
-        person = raw[index - 1]
-        if not isinstance(person, dict):
-            continue
-        for key in ("temp_ref", "character_id"):
-            value = person.get(key)
-            if not isinstance(value, str) or not value:
-                continue
-            dependency = (key, value)
+        for dependency in identity_references(raw[index - 1]):
             if dependency in dependencies:
                 parent[root(index)] = root(dependencies[dependency])
             else:

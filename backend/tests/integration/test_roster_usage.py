@@ -127,7 +127,7 @@ def test_roster_attempt_usage_survives_validation_or_provider_failure(
         adapter_factory=lambda *_: Adapter(),
     )
     assert len(adapter_calls) == outcome.calls == 1
-    assert outcome.state is (JobState.COMPLETED if case == "success" else JobState.FAILED)
+    assert outcome.state is (JobState.COMPLETED if case == "success" else JobState.PAUSED)
     with client.app.state.session_factory() as session:
         attempt = session.scalar(select(InferenceRun).where(InferenceRun.job_id == job["id"]))
         assert attempt is not None
@@ -143,6 +143,10 @@ def test_roster_attempt_usage_survives_validation_or_provider_failure(
         assert summary["runs"] == 1
         stored = session.get(Job, job["id"])
         assert json.loads(stored.progress_json)["calls"] == 1
+        if case != "success":
+            assert json.loads(stored.progress_json)["stage"] == "output_rejected"
+            assert attempt.state is InferenceRunState.FAILED
+            assert attempt.error_code == "INVALID_MODEL_OUTPUT"
         people = list(
             session.scalars(
                 select(BookCharacter).where(
