@@ -4,6 +4,7 @@ import json
 import logging
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import partial
 
 from sqlalchemy import select
 
@@ -13,10 +14,12 @@ from ..domain.enums import InferenceRunState, JobState
 from ..llm.errors import ProviderError, ProviderErrorKind
 from ..llm.expression_compiler import compile_expression_output
 from ..llm.expression_review import (
+    ADJUDICATION_VERSION,
     REVIEW_VERSION,
     agreed_challenges,
     build_challenge_messages,
     decision_payload,
+    omittable_agreements,
     reconcile,
     verify_payload,
 )
@@ -79,11 +82,21 @@ def _clean(raw):
     return {k: deepcopy(v) for k, v in raw.items() if not str(k).startswith("_")}
 
 
+def _adjudication_protocol(scope, entry):
+    version = scope.get("adjudication_protocol")
+    if version not in (None, ADJUDICATION_VERSION):
+        raise ValueError("不支持的裁决协议")
+    if entry is not None and entry.get("adjudication_protocol") != version:
+        raise ValueError("裁决协议已改变，不能恢复旧复核提案")
+    return version
+
+
 def restore_primary(session, job, window, task, model_snapshot):
     entry = (
         json.loads(job.checkpoint_json or "{}").get("expression_reviews", {}).get(window.window_id)
     )
-    if not entry:
+    _adjudication_protocol(json.loads(job.range_json or "{}"), entry)
+    if entry is None:
         return None
     if entry["task_fingerprint"] != task.fingerprint() or entry["model_fingerprint"] != fingerprint(
         model_snapshot
@@ -153,7 +166,8 @@ def run_review_pipeline(
     original_breaks = tuple(base.get("breaks", ()))
     with local_write_session(session_factory, job_id=job_id) as session:
         job = session.get(Job, job_id)
-        feedback_version = json.loads(job.range_json or "{}").get("identity_feedback_protocol")
+        scope = json.loads(job.range_json or "{}")
+        feedback_version = scope.get("identity_feedback_protocol")
         locked_targets = (
             set(
                 session.scalars(
@@ -167,7 +181,12 @@ def run_review_pipeline(
             else set()
         )
         checkpoint = json.loads(job.checkpoint_json or "{}")
-        checkpoint.setdefault("expression_reviews", {}).setdefault(window.window_id, {}).update(
+        entries = checkpoint.setdefault("expression_reviews", {})
+        adjudication_version = _adjudication_protocol(scope, entries.get(window.window_id))
+        entry = entries.setdefault(window.window_id, {})
+        if adjudication_version:
+            entry["adjudication_protocol"] = adjudication_version
+        entry.update(
             {
                 "primary_run_id": primary_run_id,
                 "task_fingerprint": task.fingerprint(),
@@ -451,10 +470,12 @@ def run_review_pipeline(
         if result.stopped:
             break
 
-        def check_proposal(payload, run_id):
+        def check_proposal(payload, run_id, *, optional_rows=None):
             if payload.get("breaks"):
                 raise ValueError("复核不允许改变场景边界")
-            proposed = proposal_snapshot(payload, task, call_ref=run_id)
+            proposed = proposal_snapshot(
+                payload, task, call_ref=run_id, optional_rows=optional_rows
+            )
             diagnostic_warnings.extend(proposed.get("auxiliary_warnings", []))
             del diagnostic_warnings[:-5]
             return proposed.get("primary_payload", payload), proposed
@@ -482,6 +503,19 @@ def run_review_pipeline(
         )
         if differences or feedback_challenge:
             adjudication = ConstrainedOwnerProtocol(task).messages()
+            optional = (
+                omittable_agreements(task, first, reviewed, second[0])
+                if adjudication_version and not feedback_version
+                else {}
+            )
+            scope_instruction = ""
+            if optional:
+                scope_instruction = (
+                    "上文 targets 是完整原文范围，本轮以本条消息的 targets 为必答列表，"
+                    "每项恰好一条 labels。其他目标已达成有依据的一致归属，仍须核对原文；"
+                    "同意可省略，有异议请给出完整标签及依据。也可返回全部标签。"
+                    "声明新人物、提供受话证据或归属依赖受话关系时必须返回全部标签。\n"
+                )
             adjudication.append(
                 {
                     "role": "user",
@@ -490,9 +524,15 @@ def run_review_pipeline(
                         "允许有证据的第三种人物答案；无法区分则未知。"
                         "不得改变场景，breaks为空。\n"
                     )
+                    + scope_instruction
                     + expression_json(
                         task,
                         {
+                            **(
+                                {"targets": [q for q in task.quote_ids if q not in optional]}
+                                if optional
+                                else {}
+                            ),
                             "first": base,
                             "review": second[0],
                             **(
@@ -517,9 +557,13 @@ def run_review_pipeline(
                 [d.source_ref for d in first["decisions"].values()],
                 [d.source_ref for d in reviewed["decisions"].values()],
                 *([feedback.fingerprint()] if feedback_challenge else []),
+                *([adjudication_version] if adjudication_version else []),
             ]
             third = stage(
-                f"adjudication:{round_index + 1}", adjudication, check_proposal, binding=binding
+                f"adjudication:{round_index + 1}",
+                adjudication,
+                partial(check_proposal, optional_rows=optional),
+                binding=binding,
             )
             if third is None:
                 pending = {

@@ -250,11 +250,16 @@ def _apply_confirmed_roster(
 
 
 def _prepare_identity_view(session, job, version, state, window=None, *, people=None):
-    requested = _range_of(job).get("identity_input_version")
+    from ..llm.expression_review import ADJUDICATION_VERSION
+
+    scope = _range_of(job)
+    if scope.get("adjudication_protocol") not in (None, ADJUDICATION_VERSION):
+        return False, "裁决规则版本不受支持，不能继续此任务"
+    requested = scope.get("identity_input_version")
     if requested is None:
         return (
             (False, "短协议任务缺少冻结的人物输入版本")
-            if _range_of(job).get("output_protocol")
+            if scope.get("output_protocol")
             else (True, None)
         )
     if requested != IDENTITY_INPUT_VERSION:
@@ -265,18 +270,18 @@ def _prepare_identity_view(session, job, version, state, window=None, *, people=
         horizon = (
             max((f.end_cp for f in window.fragments), default=0)
             if window
-            else int(_range_of(job).get("end_cp") or version.canonical_length_cp)
+            else int(scope.get("end_cp") or version.canonical_length_cp)
         )
-        explicit = _range_of(job).get("visible_horizon_cp")
+        explicit = scope.get("visible_horizon_cp")
         if explicit is not None:
             horizon = min(horizon, int(explicit))
     try:
         from ..characters.prompt_catalog import check_version
 
-        prompt_version = _range_of(job).get("identity_prompt_version")
+        prompt_version = scope.get("identity_prompt_version")
         check_version(prompt_version)
         state.identity_prompt_version = prompt_version
-        state.nonperson_policy_version = _range_of(job).get("nonperson_policy_version")
+        state.nonperson_policy_version = scope.get("nonperson_policy_version")
         project_identity_state(
             state,
             people if people is not None else list_book_characters(session, version),
@@ -285,12 +290,12 @@ def _prepare_identity_view(session, job, version, state, window=None, *, people=
             horizon=horizon,
         )
         state.sync_confirmed_participants()
-        output_protocol = _range_of(job).get("output_protocol")
+        output_protocol = scope.get("output_protocol")
         if output_protocol is not None and output_protocol != PRODUCTION_EXPRESSION_VERSION:
             raise ValueError("不支持的对白输出协议")
         if output_protocol and window is not None:
             state.production_expression_task = build_production_expression_task(
-                window, state, auxiliary_protocol=_range_of(job).get("auxiliary_protocol"),
+                window, state, auxiliary_protocol=scope.get("auxiliary_protocol"),
                 identity_prompt_version=prompt_version,
             )
     except (ValueError, TypeError, KeyError) as exc:
@@ -400,6 +405,7 @@ def _cache_key_for(
 ) -> str:
     from ..llm.original_evidence import REFERENCE_POLICY_VERSION
 
+    scope = _range_of(job)
     snapshot = snapshot or {}
     # 缓存必须覆盖实际发给模型的动态人物状态，而不只是预先规划的正文片段。
     messages = _request_payload_for(window=window, state=state, correction=prompt_hint)["messages"]
@@ -414,16 +420,16 @@ def _cache_key_for(
                     "task": expression.fingerprint(),
                     **(
                         {
-                            "review_protocol": _range_of(job).get("review_protocol"),
+                            "review_protocol": scope.get("review_protocol"),
                             "evidence_reference_policy": REFERENCE_POLICY_VERSION,
                             "review_rounds": review_rounds
                             if review_rounds is not None
                             else _budget_of(job).get("max_recheck_rounds"),
-                            **(
-                                {"identity_feedback_protocol":
-                                    _range_of(job)["identity_feedback_protocol"]}
-                                if _range_of(job).get("identity_feedback_protocol") else {}
-                            ),
+                            **{
+                                key: scope[key]
+                                for key in ("identity_feedback_protocol", "adjudication_protocol")
+                                if scope.get(key)
+                            },
                         }
                         if selected(job)
                         else {}
@@ -437,8 +443,8 @@ def _cache_key_for(
             protocol_version=(
                 f"{snapshot.get('protocol', '')}:{snapshot.get('base_url', '')}"
                 + (
-                    ":" + str(_range_of(job)["identity_input_version"])
-                    if "identity_input_version" in _range_of(job)
+                    ":" + str(scope["identity_input_version"])
+                    if "identity_input_version" in scope
                     else ""
                 )
             ),

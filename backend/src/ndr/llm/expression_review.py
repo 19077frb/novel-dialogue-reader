@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from ..characters.names import is_role_name, valid_display_name
 from ..domain.common import ApiModel
 from ..evaluation.owner_constraints import ConstrainedOwnerProtocol
 from ..storage.cache import fingerprint
@@ -17,6 +18,7 @@ from .original_evidence import original_evidence_refs
 from .prompts.transport import expression_json
 
 REVIEW_VERSION = "expression-evidence-review-1"
+ADJUDICATION_VERSION = "agreement-omission-1"
 KINDS = frozenset(k.value for k in OWNER_KINDS)
 
 
@@ -43,9 +45,61 @@ class OwnerDecision:
         )
 
 
-def snapshot(payload, task, *, call_ref, owner_approvals=None):
+def omittable_agreements(task, first, reviewed, review_payload):
+    """Select corroborated review labels for validation only, keyed by short ID."""
+    if any(p["anonymous"] or p.get("auxiliary_dependency") for p in (first, reviewed)):
+        return {}
+    named = {
+        c.character_id for c in task.candidates
+        if c.character_id and valid_display_name(c.name) and not is_role_name(c.name)
+    }
+    context_needed = set(first.get("needs_context", ())) | set(reviewed.get("needs_context", ()))
+    optional = {}
+    for row in review_payload["labels"]:
+        ref = row["q"]
+        q = task.references[ref]
+        a, b = first["decisions"][q], reviewed["decisions"][q]
+        if (
+            ref not in context_needed
+            and a.character_id in named
+            and a.character_id == b.character_id
+            and a.kind == b.kind
+            and a.supported(q)
+            and b.supported(q)
+        ):
+            optional[ref] = row
+    return optional
+
+
+def _validation_block(payload, optional_rows):
+    """Never deduplicate or replace submitted labels; strict compilation owns all errors."""
+    if not optional_rows:
+        return payload, set()
+    labels = payload.get("labels")
+    if not isinstance(labels, list) or any(
+        not isinstance(r, dict) or not isinstance(r.get("q"), str) for r in labels
+    ):
+        raise ValueError("裁决需要 labels 数组，每项 q 只能填写目标编号")
+    context = payload.get("needs_context", [])
+    if not isinstance(context, list) or any(not isinstance(q, str) for q in context):
+        raise ValueError("needs_context 只能填写目标编号数组")
+    omitted = optional_rows.keys() - {r["q"] for r in labels}
+    if not omitted:
+        return payload, omitted
+    if (
+        payload.get("new_characters")
+        or omitted.intersection(context)
+        or any(r.get("owner_depends_on_addressee") or r.get("addressee_evidence") for r in labels)
+    ):
+        raise ValueError("新人物、依赖受话关系或需补充上下文的裁决请返回全量标签")
+    borrowed = [row for q, row in optional_rows.items() if q in omitted]
+    return {**payload, "labels": labels + borrowed}, omitted
+
+
+def snapshot(payload, task, *, call_ref, owner_approvals=None, optional_rows=None):
     if not isinstance(call_ref, str) or not call_ref:
         raise ValueError("Explicit call scope required")
+    payload, omitted = _validation_block(payload, optional_rows)
     compilation = compile_expression_output(payload, task, owner_approvals=owner_approvals)
     if compilation.normalized_payload_json is not None:
         payload = json.loads(compilation.normalized_payload_json)
@@ -63,6 +117,8 @@ def snapshot(payload, task, *, call_ref, owner_approvals=None):
         for p in original["new_characters"]
     }
     for label in original["labels"]:
+        if label["q"] in omitted:
+            continue
         q = task.references[label["q"]]
         row = rows[q]
         ref = label.get("character")
@@ -75,11 +131,18 @@ def snapshot(payload, task, *, call_ref, owner_approvals=None):
             f"{call_ref}:{ref}" if ref and ref.startswith("N") else None,
             call_ref,
         )
+    if omitted and compilation.normalized_payload_json is not None:
+        payload["labels"] = [r for r in payload["labels"] if r["q"] not in omitted]
     return {
         "decisions": proposed,
         "anonymous": anonymous,
         "breaks": tuple(original["breaks"]),
         "version": REVIEW_VERSION,
+        "needs_context": tuple(original["needs_context"]),
+        "auxiliary_dependency": any(
+            r["owner_depends_on_addressee"]
+            for r in json.loads(compilation.auxiliary_diagnostics_json or "{}").get("records", ())
+        ),
         **(
             {"primary_payload": payload, "auxiliary_warnings": compilation.auxiliary_warnings}
             if compilation.normalized_payload_json is not None
