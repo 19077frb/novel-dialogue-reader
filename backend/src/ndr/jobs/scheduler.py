@@ -29,6 +29,7 @@ from sqlalchemy.orm import Bundle, Session, sessionmaker
 from ..characters.input_view import IDENTITY_INPUT_VERSION, project_identity_state
 from ..characters.service import confirmed_roster_context, list_book_characters
 from ..config import Settings
+from ..context.answer_batches import dispatch_plan
 from ..context.budget import DEFAULT_POLICY, BudgetPolicy, estimate_tokens, policy_for_version
 from ..context.full_source import FullContextError
 from ..context.recheck import plan_recheck, route_window
@@ -97,7 +98,7 @@ from .expression_pipeline import (
     selected,
 )
 from .local_finalization import read_job_route, save_returned_receipt
-from .output_recovery import pause_for_output
+from .output_recovery import output_truncated, pause_for_output
 from .roster import run_character_roster_job
 from .service import (
     credential_mode_of,
@@ -375,7 +376,10 @@ def _plan(
             plan,
             windows=tuple(window for window in plan.windows if window.window_id in selected_ids),
         )
-    return plan
+    return dispatch_plan(
+        plan, payload.get("answer_batch_version"),
+        _json_of(job.checkpoint_json).get("answer_splits", {}),
+    )
 
 
 def ensure_windows(
@@ -394,6 +398,14 @@ def ensure_windows(
         row.window_id: row
         for row in session.execute(select(JobWindow).where(JobWindow.job_id == job.id)).scalars()
     }
+    # An explicit retry replaces only failed work. InferenceRun retains the
+    # old ID, receipt and usage. The new rows are committed in this transaction.
+    for key, dependency in _json_of(job.checkpoint_json).get("answer_splits", {}).items():
+        previous = existing.get(key)
+        if previous is not None:
+            if previous.state is not JobState.FAILED or previous.dependency_hash != dependency:
+                raise FullContextError("原任务状态已变化，未重新分批")
+            session.delete(previous)
     rows: list[JobWindow] = []
     for window in plan.windows:
         row = existing.get(window.window_id)
@@ -1120,9 +1132,10 @@ def _run_recheck_pass(
                     if (
                         error.kind is ProviderErrorKind.INVALID_OUTPUT
                         and attempt < retry_limit
-                        and (
-                            expression_task is None or _known_call_usage(error.details.get("usage"))
-                        )
+                        and (expression_task is None or (
+                            not output_truncated(error)
+                            and _known_call_usage(error.details.get("usage"))
+                        ))
                     ):
                         correction = recheck_hint + "；本次重试需修正：" + error.message
                         max_tokens_override = (
@@ -1214,6 +1227,9 @@ def _run_recheck_pass(
                     1,
                     "复核输入已改变或用量未知，已保留有效结果",
                 )
+                return stats
+            if expression_task is not None and output_truncated(None, raw):
+                stats["aborted"], stats["stop_reason"] = 1, "复核结果被截断，已保留有效结果"
                 return stats
             correction = (
                 recheck_hint
@@ -2209,7 +2225,9 @@ def _run_job(
                 usage = (error.details.get("usage") if error else
                          raw.get("_usage") if isinstance(raw, dict) else None)
                 can_retry = job.state is not JobState.PAUSING and attempt < format_retry_limit and (
-                    expression_task is None or _known_call_usage(usage)
+                    expression_task is None or (
+                        not output_truncated(error, raw) and _known_call_usage(usage)
+                    )
                 )
                 if error is None:
                     calls += int(not getattr(raw, "restored_attempt", False))
@@ -2284,9 +2302,11 @@ def _run_job(
                                 snippet = f"；原始输出片段：{raw_body[:160]}"
                         job.last_error = f"{error.code.value}: {error.message}{snippet}"
                         if error.kind is ProviderErrorKind.INVALID_OUTPUT:
-                            pause_for_output(job, job.last_error, error=error,
-                                             window_id=window.window_id, windows_done=done,
-                                             calls=calls)
+                            pause_for_output(
+                                job, job.last_error, error=error,
+                                can_split=policy.full_source and target_count > 1,
+                                window_id=window.window_id, windows_done=done, calls=calls,
+                            )
                         session.commit()
                         outcome.state = job.state
                         log_event("job_blocked", level=logging.WARNING, job_id=job_id,
@@ -2351,8 +2371,11 @@ def _run_job(
                             if "invalid_expression_input" not in codes and not isinstance(
                                 raw, ReviewedExpression
                             ):
-                                pause_for_output(job, job.last_error, window_id=window.window_id,
-                                                 windows_done=done, calls=calls)
+                                pause_for_output(
+                                    job, job.last_error, raw=raw if expression_task else None,
+                                    can_split=policy.full_source and target_count > 1,
+                                    window_id=window.window_id, windows_done=done, calls=calls,
+                                )
                             session.commit()
                             outcome.state = job.state
                             log_event("job_blocked", level=logging.WARNING, job_id=job_id,

@@ -175,13 +175,41 @@ it('retries the original review even if annotations make the whole chapter look 
 it('uses a local roster receipt instead of a paid reconciliation when the response was saved', async () => {
   const original = uncertainJob('roster', 0)
   vi.mocked(jobs.fetchJobRecovery).mockResolvedValue({ actions: [{ action: 'resume', paid: false }] } as never)
-  vi.mocked(jobs.resumeJob).mockResolvedValue({ ...original, state: 'COMPLETED' })
+  vi.mocked(jobs.resumeJob).mockImplementation(async id => {
+    receipts.set(id, { ...original, state: 'COMPLETED' })
+    return { job_id: id, state: 'QUEUED' } as never
+  })
   vi.mocked(jobs.createJob).mockResolvedValue(job('COMPLETED'))
   await startAutomatic()
   await retryChapterProcessing('b1', 'c1')
-  expect(vi.mocked(jobs.resumeJob).mock.calls).toEqual([[original.id]])
+  expect(vi.mocked(jobs.resumeJob).mock.calls).toEqual([[original.id, 1]])
   expect(jobs.reconcileJob).not.toHaveBeenCalled()
   expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
+})
+
+it.each([true, false])('resumes the original answer batches after truncation (new plan %s)', async versioned => {
+  const original = uncertainJob('dialogue', 0)
+  Object.assign(original, {
+    state: 'PAUSED', last_error: '输出已被截断', calls: 2,
+    progress: { stage: 'output_rejected', output_truncated: versioned || undefined },
+    range: { ...original.range, output_protocol: 'expression-production-1',
+      answer_batch_version: versioned ? 'full-source-answers-1' : undefined },
+  })
+  vi.mocked(jobs.fetchJobRecovery).mockResolvedValue({ actions: [{ action: 'resume', paid: true }] } as never)
+  vi.mocked(jobs.resumeJob).mockImplementation(async id => {
+    receipts.set(id, { ...original, state: 'COMPLETED', calls: 4, usage: { total_tokens: 38 } })
+    return { job_id: id, state: 'QUEUED' } as never
+  })
+  await startAutomatic()
+  const before = readJournal<{ totalSpent: number }>('batch:b1')!.totalSpent
+  expect(jobs.resumeJob).not.toHaveBeenCalled()
+  await retryBatchTask('b1', 'dialogue:c1:w1')
+  expect(vi.mocked(jobs.resumeJob).mock.calls).toEqual([[original.id, 2]])
+  expect(jobs.createJob).toHaveBeenCalledTimes(1)
+  expect(waitForJobCompletion).toHaveBeenLastCalledWith(expect.objectContaining({
+    id: original.id, state: 'COMPLETED', calls: 4,
+  }), expect.any(Function))
+  expect(readJournal<{ totalSpent: number }>('batch:b1')!.totalSpent).toBe(before + 28)
 })
 
 it.each(['timeout', 'lost acknowledgement'])('does not persist or replay a retry after %s', async failure => {

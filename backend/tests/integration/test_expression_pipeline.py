@@ -18,6 +18,7 @@ from ndr.domain.enums import (
 from ndr.jobs.scheduler import reconcile_job, run_job
 from ndr.llm.errors import ProviderError, ProviderErrorKind
 from ndr.llm.expression_review import ADJUDICATION_VERSION
+from ndr.llm.receipt import ProviderResult
 from ndr.storage.models import (
     Annotation,
     BookCharacter,
@@ -543,18 +544,28 @@ def test_runtime_review_keeps_expression_kind_and_ownership(fake_provider_client
         assert session.get(SpeakerGroup, annotation.speaker_id).canonical_name == "林舟"
 
 
+@pytest.mark.parametrize("truncated", [False, True])
 @pytest.mark.parametrize("failure_stage", [2, 3])
 def test_failed_extra_stage_is_charged_and_preserves_first_candidate(
-    fake_provider_client, failure_stage
+    fake_provider_client, failure_stage, truncated,
 ):
     client = fake_provider_client
     create, factory = prepare(client)
     job = create("failed-extra")
+    if truncated:
+        with transaction(factory) as session:
+            session.get(Job, job["id"]).budget_json = json.dumps({
+                "max_recheck_rounds": 1, "max_format_retries": 2,
+            })
 
     class BadStage(StageAdapter):
         async def generate_labels(self, payload):
             response = await super().generate_labels(payload)
             if len(self.calls) == failure_stage:
+                if truncated:
+                    raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, "截断", details={
+                        "usage": response["_usage"], "finish_reason": "length",
+                    })
                 response["labels"] = []
             return response
 
@@ -570,6 +581,37 @@ def test_failed_extra_stage_is_charged_and_preserves_first_candidate(
         runs = list(session.scalars(select(InferenceRun).where(InferenceRun.job_id == job["id"])))
         assert sum(json.loads(r.usage_json)["total_tokens"] for r in runs) == failure_stage * 30
         assert any(r.state is InferenceRunState.FAILED for r in runs)
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_closed_json_at_limit_checks_labels_before_resending(fake_provider_client, valid):
+    client = fake_provider_client
+    create, factory = prepare(client, context_policy="context-chapter-3")
+    job = create("closed-at-limit")
+    with transaction(factory) as session:
+        session.get(Job, job["id"]).budget_json = json.dumps({
+            "max_recheck_rounds": 0, "max_format_retries": 2,
+        })
+
+    class Closed(StageAdapter):
+        async def generate_labels(self, payload):
+            result = await super().generate_labels(payload)
+            if not valid:
+                result["labels"] = []
+            return ProviderResult(result, receipt={"response": {
+                "choices": [{"finish_reason": "length"}],
+            }})
+
+    adapter = Closed(["林舟"])
+    outcome = run_with_adapter(client, job["id"], adapter)
+    assert len(adapter.calls) == 1
+    assert outcome.state is (JobState.COMPLETED if valid else JobState.PAUSED)
+    with factory() as session:
+        assert bool(session.scalar(select(Annotation))) is valid
+        if not valid:
+            paused = session.get(Job, job["id"])
+            assert json.loads(paused.progress_json)["output_truncated"]
+            assert "拆小" not in paused.last_error
 
 
 def test_manual_owner_locked_during_review_is_not_overwritten(fake_provider_client):

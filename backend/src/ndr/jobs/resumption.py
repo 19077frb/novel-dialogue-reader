@@ -4,19 +4,31 @@ from __future__ import annotations
 
 import json
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..api.errors import ApiError
 from ..config import Settings
+from ..context.budget import policy_for_version
 from ..domain.enums import ErrorCode, JobKind, JobState
-from ..storage.models import Job
+from ..storage.models import InferenceRun, Job, JobWindow
 from . import roster_receipts
-from .dialogue_lifecycle import DIALOGUE_KINDS, dialogue_job_is_active
+from .dialogue_lifecycle import DIALOGUE_KINDS, dialogue_job_is_active, returned_archive
 from .local_finalization import settlement_pending
 from .occupancy import guard_active_target
 from .output_recovery import output_rejected
 from .roster import roster_job_is_active
 from .service import processing_snapshot, profile_for_job, uses_flash_thinking
+
+
+def guard_call_count(session: Session, job: Job, expected_calls: int | None) -> None:
+    if expected_calls is None:
+        return
+    calls = session.scalar(select(func.count()).select_from(InferenceRun)
+                           .where(InferenceRun.job_id == job.id))
+    if calls != expected_calls:
+        raise ApiError(ErrorCode.RESOURCE_CONFLICT,
+                       "原任务已有新的调用记录，本次未重复操作，请刷新任务。")
 
 
 def guard_job_resumption(session: Session, settings: Settings, job: Job) -> None:
@@ -72,6 +84,33 @@ def refresh_roster_limits(session: Session, settings: Settings, job: Job) -> Non
         job.profile_snapshot_json = json.dumps(frozen, ensure_ascii=False)
 
 
+def _split_truncated_batch(session: Session, job: Job, progress: dict, checkpoint: dict) -> None:
+    scope = json.loads(job.range_json or "{}")
+    key = progress["window_id"]
+    if (not scope.get("output_protocol")
+            or not policy_for_version(scope.get("context_policy")).full_source
+            or key in checkpoint.get("expression_reviews", {})):
+        return
+    if not progress.get("output_truncated"):
+        # Older jobs only recorded finish_reason in the archived provider error.
+        if not any(hint in (job.last_error or "") for hint in ("截断", "finish_reason=length")):
+            return
+        latest = session.scalar(select(InferenceRun).where(
+            InferenceRun.job_id == job.id, InferenceRun.window_id == key,
+        ).order_by(InferenceRun.created_at.desc(), InferenceRun.id.desc()).limit(1))
+        archive = returned_archive(latest) if latest else None
+        error = (archive or {}).get("error") or {}
+        if (error.get("details") or {}).get("finish_reason") != "length":
+            return
+    row = session.scalar(select(JobWindow).where(
+        JobWindow.job_id == job.id, JobWindow.window_id == key,
+    ))
+    if row is None or row.state is not JobState.FAILED or not row.dependency_hash:
+        raise ApiError(ErrorCode.RESOURCE_CONFLICT, "待重试的对白已变化，未重复操作，请刷新任务。")
+    if len(json.loads(row.target_ids_json)) > 1:
+        checkpoint.setdefault("answer_splits", {})[key] = row.dependency_hash
+
+
 def admit_job_resume(session: Session, settings: Settings, job: Job) -> bool:
     """Return whether this transaction actually resumes the task for dispatch."""
     checkpoint = json.loads(job.checkpoint_json or "{}")
@@ -88,8 +127,9 @@ def admit_job_resume(session: Session, settings: Settings, job: Job) -> bool:
             return False
         # Explicit continuation authorizes a fresh call for this window only.
         # Keep the original run archive, but don't replay the same rejected chain.
-        window_id = json.loads(job.progress_json)["window_id"]
-        checkpoint.get("dialogue_receipts", {}).pop(window_id, None)
+        progress = json.loads(job.progress_json)
+        _split_truncated_batch(session, job, progress, checkpoint)
+        checkpoint.get("dialogue_receipts", {}).pop(progress["window_id"], None)
         job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
     recover_roster_receipt = False
     if job.kind is JobKind.CHARACTER_ROSTER and job.state in {

@@ -2277,6 +2277,25 @@
               "type": "string",
               "title": "Job Id"
             }
+          },
+          {
+            "name": "expected_calls",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "防止旧重试覆盖新调用",
+              "title": "Expected Calls"
+            },
+            "description": "防止旧重试覆盖新调用"
           }
         ],
         "responses": {
