@@ -477,7 +477,9 @@ describe('PreviewPage', () => {
     await userEvent.type(within(card as HTMLElement).getByRole('textbox', { name: '姓名' }), '手动人物')
     await userEvent.type(within(card as HTMLElement).getByRole('textbox', { name: '说明' }), '手动说明')
     await userEvent.click(within(card as HTMLElement).getByRole('radio'))
+    const beforeSave = vi.mocked(jobsApi.estimateRange).mock.calls.length
     await userEvent.click(await visiblePreviewControl('roster-confirm'))
+    await waitFor(() => expect(jobsApi.estimateRange).toHaveBeenCalledTimes(beforeSave + 1))
     await waitFor(() => expect(charactersApi.confirmCharacterRoster).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(charactersApi.fetchCharacterRoster).toHaveBeenCalledTimes(2))
     const manualRef = current.candidates![1].temp_ref
@@ -538,7 +540,7 @@ describe('PreviewPage', () => {
     fireEvent.change(await visiblePreviewControl('batch-token-limit'), { target: { value: '' } })
     mounted.unmount()
     renderRoute('/books/:bookId/preview', <PreviewPage />, '/books/b1/preview')
-    expect(screen.getByTestId('processing-thinking-effort')).toHaveValue('high')
+    expect(await screen.findByTestId('processing-thinking-effort')).toHaveValue('high')
     await waitFor(() => expect(screen.getByTestId('preview-profile')).toHaveValue('p2'))
     expect(screen.getByTestId('budget-max-rechecks')).toHaveValue(3)
     expect(screen.getByTestId('budget-format-retries')).toHaveValue(4)
@@ -601,6 +603,40 @@ describe('PreviewPage', () => {
     expect(screen.getByRole('link', { name: '去阅读' })).toHaveAttribute('href', '/books/b1/read?chapterId=c1')
   })
 
+  it('手填位置只预览有效范围，并可直接切回整本', async () => {
+    renderRoute('/books/:bookId/preview', <PreviewPage />, '/books/b1/preview')
+    const chapter = await visiblePreviewControl('range-chapter')
+    await waitFor(() => expect(chapter).toHaveValue('c1'))
+    const start = screen.getByTestId('range-start-cp')
+    for (const value of ['-1', '1.5', '20']) {
+      fireEvent.change(start, { target: { value } })
+      expect(screen.getByTestId('preview-process')).toBeDisabled()
+      expect(screen.getByTestId('preview-estimate')).toBeDisabled()
+    }
+    fireEvent.change(start, { target: { value: '7' } })
+    expect(chapter).toHaveDisplayValue('自定义范围')
+    await waitFor(() => expect(booksApi.fetchContent).toHaveBeenCalledWith(
+      'b1', { startCp: 7, endCp: 20, limit: 500 }, expect.anything(),
+    ))
+    expect(screen.getByTestId('view-summary')).toHaveTextContent('已载入候选 0 条')
+    await userEvent.selectOptions(chapter, '')
+    expect(screen.getByTestId('range-summary')).toHaveTextContent('0 – 40')
+    expect(screen.getByTestId('run-selection')).toHaveTextContent('整本书')
+    expect(jobsApi.createJob).not.toHaveBeenCalled()
+  })
+
+  it('模型列表读取失败时可重试，不误报空配置或提交记忆的模型', async () => {
+    vi.mocked(profilesApi.fetchProfiles).mockRejectedValueOnce(new Error('列表读取超时'))
+    renderRoute('/books/:bookId/preview', <PreviewPage />, '/books/b1/preview')
+    expect(await screen.findByRole('alert')).toHaveTextContent('模型配置读取失败：列表读取超时')
+    expect(screen.queryByTestId('preview-no-profile')).not.toBeInTheDocument()
+    expect(screen.getByTestId('preview-process')).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '重新读取' }))
+    await waitFor(() => expect(screen.getByTestId('preview-profile')).toHaveValue('p1'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(jobsApi.createJob).not.toHaveBeenCalled()
+  })
+
   it('估算只走本地接口，试运行用 preview 模式创建任务并轮询', async () => {
     renderRoute('/books/:bookId/preview', <PreviewPage />, '/books/b1/preview')
     await screen.findByTestId('annotation-span')
@@ -609,7 +645,7 @@ describe('PreviewPage', () => {
     expect(screen.getByTestId('preview-estimate')).not.toHaveClass('ndr-primary')
 
     await waitFor(() => expect(jobsApi.estimateRange).toHaveBeenCalledTimes(1))
-    expect(await screen.findByTestId('estimate-summary')).toHaveTextContent('1260 token')
+    expect(await screen.findByTestId('estimate-summary')).toHaveTextContent('1260 Tokens')
     expect(await screen.findByTestId('estimate-windows')).toHaveTextContent('2')
     expect(screen.getByTestId('window-picker')).toHaveTextContent('窗口 1')
     expect(jobsApi.createJob).not.toHaveBeenCalled()
@@ -806,6 +842,11 @@ describe('PreviewPage', () => {
     expect(screen.getByTestId('preview-process')).toBeDisabled()
     await userEvent.click(await visiblePreviewControl('window-w1'))
     await userEvent.click(await visiblePreviewControl('window-w3'))
+    const selection = await visiblePreviewControl('run-selection')
+    expect(selection).toHaveTextContent('已选 2/3 个窗口 · 3 句对白')
+    expect(selection).toHaveTextContent('1,260 Tokens')
+    expect(selection).toHaveTextContent('测试提供方 · fake-model')
+    expect(screen.getByTestId('estimate-summary')).toHaveTextContent('整章估算（含未勾选窗口）')
     await userEvent.click(await visiblePreviewControl('preview-process'))
     await waitFor(() => expect(jobsApi.createJob).toHaveBeenCalledTimes(2))
     expect(vi.mocked(jobsApi.createJob).mock.calls.map(([input]) => input.selectedWindowIds)).toEqual([
@@ -934,6 +975,7 @@ describe('PreviewPage', () => {
     expect(jobsApi.estimateRange).toHaveBeenCalledWith(
       'b1',
       expect.objectContaining({ budget: expect.objectContaining({ maxRecheckRounds: 2 }) }),
+      expect.any(AbortSignal),
     )
     await userEvent.click(await visiblePreviewControl('batch-run'))
 
@@ -1230,8 +1272,8 @@ describe('PreviewPage', () => {
     await screen.findByTestId('batch-processor')
 
     await userEvent.click(await visiblePreviewControl('batch-run'))
-    expect(await screen.findByTestId('batch-estimate')).toHaveTextContent('0 tokens')
-    await userEvent.click(await visiblePreviewControl('batch-run'))
+    expect(await screen.findByTestId('batch-estimate')).toHaveTextContent('0 Tokens')
+    expect(screen.getByTestId('batch-run')).toBeDisabled()
 
     await waitFor(() =>
       expect(screen.getByTestId('batch-progress')).toHaveTextContent('均已处理'),
@@ -1239,7 +1281,7 @@ describe('PreviewPage', () => {
     expect(charactersApi.analyzeCharacterRoster).not.toHaveBeenCalled()
     expect(jobsApi.createJob).not.toHaveBeenCalled()
     // 默认单章页可自动做本地窗口预览，但批量跳过的章节不得重新估算。
-    expect(vi.mocked(jobsApi.estimateRange).mock.calls.every((call) => call.length === 3)).toBe(true)
+    expect(jobsApi.estimateRange).toHaveBeenCalledTimes(1)
   })
 
   it('开启强制重做会重新估算并处理已经完成的章节', async () => {
@@ -1250,7 +1292,7 @@ describe('PreviewPage', () => {
     await userEvent.click(await visiblePreviewControl('processing-mode-batch'))
     await screen.findByTestId('batch-processor')
     await userEvent.click(await visiblePreviewControl('batch-run'))
-    expect(await screen.findByTestId('batch-estimate')).toHaveTextContent('0 tokens')
+    expect(await screen.findByTestId('batch-estimate')).toHaveTextContent('0 Tokens')
 
     await userEvent.click(await visiblePreviewControl('batch-force-reprocess'))
     expect(screen.queryByTestId('batch-estimate')).not.toBeInTheDocument()

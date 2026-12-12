@@ -212,6 +212,7 @@ describe('CharactersPage', () => {
     expect(card).not.toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '查看保留的修改' }))
     expect(card).toBeVisible()
+    expect(screen.getByText('共 2 个人物 · 另有 1 份已移除人物的草稿')).toBeVisible()
     expect(input).toHaveValue('悠太保留草稿')
     expect(input).toBeDisabled()
     expect(within(card).getByRole('button', { name: '保存人物资料' })).toBeDisabled()
@@ -328,15 +329,23 @@ describe('CharactersPage', () => {
     expect(within(card).getByLabelText('姓名')).toHaveValue('人物 0草稿')
     const nav = screen.getByRole('navigation', { name: '人物资料分页' })
     expect(screen.getAllByRole('article', { name: /^人物 人物/ })).toHaveLength(6)
+    expect(screen.getByText('共 7 个人物 · 第 1/2 页，本页 6 人')).toBeVisible()
     await userEvent.click(within(nav).getByRole('button', { name: '下一页' }))
     expect(card).not.toBeVisible()
     expect(screen.getByRole('article', { name: '人物 人物 6' })).toBeVisible()
     expect(screen.getAllByRole('article', { name: /^人物 人物/ })).toHaveLength(1)
+    expect(screen.getByText('共 7 个人物 · 第 2/2 页，本页 1 人')).toBeVisible()
     await userEvent.click(within(nav).getByRole('button', { name: '上一页' }))
     expect(within(card).getByLabelText('姓名')).toHaveValue('人物 0草稿')
     await userEvent.click(within(nav).getByRole('button', { name: '下一页' }))
     await userEvent.type(screen.getByLabelText('搜索人物'), '人物 0')
     expect(screen.getByRole('article', { name: '人物 人物 0' })).toBeVisible()
+    await userEvent.type(screen.getByLabelText('搜索人物'), '不存在')
+    expect(screen.getByText('共 7 个人物，匹配 0 个')).toBeVisible()
+    expect(screen.getByText(/没有匹配的人物/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '清空搜索' }))
+    expect(within(card).getByLabelText('姓名')).toHaveValue('人物 0草稿')
+    expect(screen.getByText('共 7 个人物 · 第 1/2 页，本页 6 人')).toBeVisible()
     expect(api.editBookCharacter).not.toHaveBeenCalled()
     expect(api.startCharacterAutoMerge).not.toHaveBeenCalled()
   })
@@ -440,7 +449,7 @@ describe('CharactersPage', () => {
     await userEvent.type(input, '未保存姓名')
     await userEvent.click(screen.getByRole('button', { name: '收起人物资料列表' }))
     expect(card).not.toBeVisible()
-    expect(screen.getByText('当前显示 3 个人物')).toBeVisible()
+    expect(screen.getByText('共 3 个人物')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '展开人物资料列表' }))
     expect(input).toHaveValue('未保存姓名')
     expect(api.editBookCharacter).not.toHaveBeenCalled()
@@ -562,6 +571,40 @@ describe('CharactersPage', () => {
     expect(api.startCharacterAutoMerge).not.toHaveBeenCalled()
   })
 
+  it('跨页合并保留选择，折叠后可核对总数，保存决定时不能停止已完成的分析', async () => {
+    const proposals = Array.from({ length: 6 }, (_, i) => ({
+      target: { ...entries[1], character_id: `t${i}`, name: `人物${i}` },
+      sources: [{ ...entries[0], character_id: `s${i}`, name: `别名${i}` }],
+      confidence: 0.98, reason: '别名相同', merged_description: '整理说明',
+    }))
+    vi.mocked(api.fetchLatestCharacterAutoMerge).mockResolvedValue({
+      ...mergeResult, phase: 'awaiting_confirmation', merges: [], merged_count: 0, proposals,
+    })
+    let finish!: () => void
+    vi.mocked(api.confirmCharacterAutoMerge).mockImplementation(async () => {
+      await new Promise<void>(resolve => { finish = resolve })
+      vi.mocked(api.fetchLatestCharacterAutoMerge).mockResolvedValue(mergeResult)
+      return mergeResult
+    })
+    const user = userEvent.setup()
+    renderPage()
+    const panel = within(await screen.findByRole('region', { name: '合并建议预览' }))
+    expect(panel.getByText(/全选和清空作用于所有页/)).toBeVisible()
+    await user.click(panel.getByRole('checkbox', { name: /别名0/ }))
+    await user.click(panel.getByRole('button', { name: '下一页' }))
+    await user.click(panel.getByRole('checkbox', { name: /别名5/ }))
+    await user.click(panel.getByRole('button', { name: '收起合并建议明细' }))
+    expect(panel.getByText(/共 6 组建议.*已选 2 组/)).toBeVisible()
+    await user.click(panel.getByRole('button', { name: '确认合并所选 2 组' }))
+    await panel.findByText('正在保存本次合并决定，请稍候。')
+    expect(screen.queryByRole('button', { name: '停止自动合并' })).not.toBeInTheDocument()
+    expect(panel.getByRole('button', { name: '放弃本次建议' })).toBeDisabled()
+    expect(api.confirmCharacterAutoMerge).toHaveBeenCalledWith('b1', 'merge-1', ['t0', 't5'])
+    finish()
+    await screen.findByText('合并了 1 个重复人物。')
+    expect(api.startCharacterAutoMerge).not.toHaveBeenCalled()
+  })
+
   it('找回合并建议时只预览，勾选后才能确认且确认不调用模型', async () => {
     const preview = { ...mergeResult, phase: 'awaiting_confirmation' as const, merged_count: 0, merges: [],
       proposals: [{ target: entries[1], sources: [entries[0]], confidence: 0.99, reason: '姓名与别名吻合', merged_description: '主人公浅村悠太，在书店打工，别名哥哥。' }] }
@@ -601,6 +644,7 @@ describe('CharactersPage', () => {
     expect(panel.getByText('旧建议没有整理后的人物说明，请放弃本次建议并重新分析。')).toBeInTheDocument()
     await userEvent.click(panel.getByRole('button', { name: '全选合并建议' }))
     expect(panel.getByRole('button', { name: '确认合并所选 1 组' })).toBeDisabled()
+    expect(panel.getByText(/所选旧建议缺少人物说明/)).toBeVisible()
     expect(panel.getByRole('button', { name: '放弃本次建议' })).toBeEnabled()
     expect(api.confirmCharacterAutoMerge).not.toHaveBeenCalled()
     expect(api.startCharacterAutoMerge).not.toHaveBeenCalled()
@@ -683,6 +727,37 @@ describe('CharactersPage', () => {
     await userEvent.click(screen.getByRole('button', { name: '重新读取进度' }))
     await waitFor(() => expect(consent).toBeEnabled())
     expect(api.startCharacterAutoMerge).not.toHaveBeenCalled()
+  })
+
+  it('模型配置读取失败可单独重试，不误报空配置或提交记忆的模型', async () => {
+    vi.mocked(profilesApi.fetchProfiles).mockRejectedValueOnce(new Error('配置读取超时'))
+    renderPage()
+    await screen.findByText('共 3 个人物')
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText('自动合并人物（先预览，再确认）'))
+    const error = await screen.findByRole('alert')
+    expect(error).toHaveTextContent('模型配置读取失败：配置读取超时')
+    expect(screen.queryByTestId('preview-no-profile')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('character-merge-profile')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: /我同意调用模型/ }))
+    const start = screen.getByRole('button', { name: '分析合并建议' })
+    expect(start).toBeDisabled()
+    await user.click(within(error).getByRole('button', { name: '重新读取' }))
+    expect(await screen.findByTestId('character-merge-profile')).toHaveValue('p1')
+    expect(start).toBeEnabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(api.startCharacterAutoMerge).not.toHaveBeenCalled()
+    expect(api.fetchCharacterDirectory).toHaveBeenCalledTimes(1)
+  })
+
+  it('模型配置确实为空时提示添加配置', async () => {
+    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([])
+    renderPage()
+    await screen.findByText('共 3 个人物')
+    await userEvent.click(screen.getByLabelText('自动合并人物（先预览，再确认）'))
+    expect(await screen.findByTestId('preview-no-profile')).toBeVisible()
+    expect(screen.getByRole('button', { name: '分析合并建议' })).toBeDisabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('自动合并默认关闭，确认后才派发模型任务并展示结果与用量', async () => {

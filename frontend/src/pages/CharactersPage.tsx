@@ -40,9 +40,10 @@ function hasEdits(d: CharacterDraft) {
 }
 function keepDraft(d: CharacterDraft) { return hasEdits(d) || d.pending || Boolean(d.targetId) || d.confirmMerge }
 
-function CharacterPages({ items, retained, revealedId, renderItem, scope }: {
-  items: CharacterDirectoryOut[]; retained: CharacterDirectoryOut[]; revealedId: string | null
+function CharacterPages({ items, retained, revealedId, renderItem, scope, summary, open, onOpenChange }: {
+  items: CharacterDirectoryOut[]; retained: CharacterDirectoryOut[]; revealedId?: string
   renderItem: (item: CharacterDirectoryOut) => ReactNode; scope: string
+  summary?: string; open: boolean; onOpenChange: (open: boolean) => void
 }) {
   const container = useRef<HTMLDivElement>(null)
   const [layout, setLayout] = useState(() => characterPageLayout(window.innerWidth - 48))
@@ -62,10 +63,14 @@ function CharacterPages({ items, retained, revealedId, renderItem, scope }: {
   const visible = items.slice(pagination.page * layout.pageSize, (pagination.page + 1) * layout.pageSize)
   const visibleIds = new Set(visible.map(item => item.character_id))
   const mounted = [...visible, ...retained.filter(item => !visibleIds.has(item.character_id))]
-  return <div ref={container} className="ndr-character-directory" style={{ '--ndr-character-columns': layout.columns } as CSSProperties}>
-    <div className="ndr-character-list">{mounted.map(item => <div key={item.character_id} hidden={!visibleIds.has(item.character_id) && revealedId !== item.character_id}>{renderItem(item)}</div>)}</div>
-    <ListPagination key={scope} label="人物资料" pagination={pagination} />
-  </div>
+  const pageInfo = pagination.pageCount > 1 ? ` · 第 ${pagination.page + 1}/${pagination.pageCount} 页，本页 ${visible.length} 人` : ''
+  return <CollapsibleBlock title="人物资料列表" open={open} onOpenChange={onOpenChange}
+    summary={summary && <span aria-live="polite">{summary}{pageInfo}{revealedId && ' · 另有 1 份已移除人物的草稿'}</span>}>
+    <div ref={container} className="ndr-character-directory" style={{ '--ndr-character-columns': layout.columns } as CSSProperties}>
+      <div className="ndr-character-list">{mounted.map(item => <div key={item.character_id} hidden={!visibleIds.has(item.character_id) && revealedId !== item.character_id}>{renderItem(item)}</div>)}</div>
+      <ListPagination key={scope} label="人物资料" pagination={pagination} />
+    </div>
+  </CollapsibleBlock>
 }
 
 function CharacterEditor({ item, targets, bookId, onSaved, disabled, visibleFromCp, draft, updateDraft, colorOwners, removed }: {
@@ -223,13 +228,14 @@ export default function CharactersPage() {
   const colorOwners = useMemo(() => new Map(targets.filter(row => row.preferred_color_index != null)
     .map(row => [row.preferred_color_index!, row] as const)), [targets])
   const draftKey = (id: string) => `${bookId}:${id}`
-  const entryIds = new Set(entries.map(item => item.character_id))
+  const byId = new Map(entries.map(item => [item.character_id, item]))
   const retained = Object.entries(drafts).filter(([key, draft]) => key === draftKey(draft.base.character_id) && keepDraft(draft))
-    .map(([, draft]) => entries.find(item => item.character_id === draft.base.character_id) ?? draft.base)
-  const removedDrafts = retained.filter(item => !entryIds.has(item.character_id))
+    .map(([, draft]) => byId.get(draft.base.character_id) ?? draft.base)
+  const removedDrafts = retained.filter(item => !byId.has(item.character_id))
   const term = search.trim().toLocaleLowerCase()
-  const filtered = entries.filter((item) => [item.name, ...(item.aliases ?? []), item.description]
+  const filtered = !term ? entries : entries.filter((item) => [item.name, ...(item.aliases ?? []), item.description]
     .some((value) => value?.toLocaleLowerCase().includes(term)))
+  const summary = directory.data && `共 ${entries.length} 个人物${term ? `，匹配 ${filtered.length} 个` : ''}`
   return <div className="ndr-page ndr-characters">
     <header className="ndr-reader-header card ndr-page-header">
       <div>
@@ -266,12 +272,12 @@ export default function CharactersPage() {
       {message && <p role="status">{message}</p>}
       <div className="ndr-toolbar">
         <label className="ndr-field">搜索人物<input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="姓名、别名或说明" /></label>
+        {search && <button type="button" onClick={() => setSearch('')}>清空搜索</button>}
         <button title={directory.isFetching ? '正在读取人物资料，请等待完成。' : undefined} type="button" disabled={directory.isFetching} onClick={() => void directory.refetch()}>重新读取</button>
       </div>
       {directory.isPending && <p>正在读取全书人物…</p>}
-      <p className="hint">按出现章节数与有效对白数排序。</p>
       {directory.isError && <p role="alert" className="status-error">人物读取失败：{directory.error.message}</p>}
-      {directory.data && <p>共 {entries.length} 个人物{term ? `，匹配 ${filtered.length} 个` : ''}</p>}
+      {entries.length > 0 && !filtered.length && <p className="hint">没有匹配的人物，请更换关键词或清空搜索。</p>}
       {!directory.isPending && !directory.isError && !entries.length && <p>尚未识别人物，请先在预览与处理中分析人物。</p>}
       {removedDrafts.length > 0 && <CollapsibleBlock title="已移除人物的未保存修改" summary={`有 ${removedDrafts.length} 个人物已移出最新列表，草稿保留在此处供查阅。`}>
         <PaginatedItems label="已移除人物草稿" pageSize={5} scope={bookId}>
@@ -287,14 +293,13 @@ export default function CharactersPage() {
           </div>)}
         </PaginatedItems>
       </CollapsibleBlock>}
-      <CollapsibleBlock title="人物资料列表" open={listOpen} onOpenChange={setListOpen} summary={`当前显示 ${filtered.length} 个人物`}>
-      <CharacterPages scope={`${bookId}:${term}`} items={filtered} retained={retained} revealedId={revealedId} renderItem={item =>
-        <CharacterEditor item={item} bookId={bookId} removed={!entryIds.has(item.character_id)} draft={drafts[draftKey(item.character_id)]}
+      <CharacterPages scope={`${bookId}:${term}`} items={filtered} retained={retained} summary={summary}
+        open={listOpen} onOpenChange={setListOpen} revealedId={removedDrafts.find(item => item.character_id === revealedId)?.character_id}
+        renderItem={item => <CharacterEditor item={item} bookId={bookId} removed={!byId.has(item.character_id)} draft={drafts[draftKey(item.character_id)]}
           updateDraft={update => setDrafts(previous => ({ ...previous, [draftKey(item.character_id)]: update(previous[draftKey(item.character_id)] ?? newDraft(item)) }))}
           colorOwners={colorOwners} targets={targets} visibleFromCp={effectiveVisibleFromCp}
           disabled={batchProgress.running || autoMergeBusy} onSaved={saved} />
       } />
-      </CollapsibleBlock>
     </section>
     <div id="character-merge" className="ndr-character-tools">
       <CharacterAutoMerge key={bookId} bookId={bookId} versionId={book.data?.active_version_id} count={entries.length} visibleFromCp={effectiveVisibleFromCp}

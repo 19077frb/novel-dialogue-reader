@@ -635,6 +635,9 @@ textarea:focus-visible {
 }
 
 .ndr-window-picker {
+  border: 0;
+  padding: 0;
+  min-width: 0;
   display: grid;
   gap: 8px;
   margin-top: 12px;
@@ -647,6 +650,25 @@ textarea:focus-visible {
   padding: 8px;
   border: 1px solid var(--ndr-border);
   border-radius: var(--ndr-radius-control);
+}
+
+.ndr-window-option:has(input:checked) {
+  border-color: var(--ndr-accent);
+  background: var(--ndr-panel);
+}
+
+.ndr-window-option:focus-within {
+  outline: 2px solid var(--ndr-accent);
+  outline-offset: 2px;
+}
+
+.ndr-window-option > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ndr-window-option small.status-error {
+  color: var(--ndr-error);
 }
 
 .ndr-window-option small {
@@ -931,7 +953,37 @@ textarea:focus-visible {
   padding-top: 8px;
 }
 
-.ndr-estimate,
+.ndr-run-selection {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  padding: 14px 16px;
+  border-radius: var(--ndr-radius-control);
+  background: var(--ndr-panel);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ndr-run-selection span {
+  display: block;
+  margin-top: 4px;
+  color: var(--ndr-muted);
+}
+
+.ndr-run-selection div:last-child span {
+  color: var(--ndr-accent);
+  font-weight: 600;
+}
+
+.ndr-estimate {
+  border-top: 1px solid var(--ndr-border);
+  padding-top: 12px;
+}
+
+.ndr-estimate h4 {
+  margin: 0 0 8px;
+}
+
 .ndr-usage {
   margin-top: 8px;
 }

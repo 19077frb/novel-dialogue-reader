@@ -1,0 +1,21 @@
+.ndr-speakers { min-width: 0; }
+.ndr-speakers-inline { display: flex; align-items: baseline; gap: 10px; }
+.ndr-speakers-inline > .hint { flex-shrink: 0; font-size: .85rem; }
+.ndr-speakers .ndr-collapsible-heading,
+.ndr-speakers .ndr-list-pagination { margin: 4px 0; }
+.ndr-speakers .ndr-collapsible-heading h3 { font-size: .9rem; margin: 0; }
+.ndr-speakers .ndr-speaker-legend { min-width: 0; gap: 6px; }
+.ndr-speakers .ndr-speaker-legend li { max-width: 100%; }
+.ndr-speakers .ndr-legend-button {
+  max-width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+}
+.ndr-speakers .ndr-legend-swatch,
+.ndr-speakers .ndr-legend-button .hint { flex-shrink: 0; white-space: nowrap; }
+.ndr-speakers .ndr-legend-label {
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

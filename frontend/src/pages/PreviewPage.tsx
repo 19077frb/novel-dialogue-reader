@@ -37,7 +37,7 @@ import { RangePicker, type RangeValue } from '../components/RangePicker'
 import { ReadErrorNotice } from '../components/ReadErrorNotice'
 import { SpeakerLegend } from '../components/SpeakerLegend'
 import { UsageSummary } from '../components/UsageSummary'
-import { WindowPicker } from '../components/WindowPicker'
+import { WindowPicker, windowSelection } from '../components/WindowPicker'
 import { TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 import { useSingleWorkflow } from '../processing/singleWorkflow'
 import { enqueueWork, useAdmissions, occupiedAdmissionKeys } from '../processing/workQueue'
@@ -248,21 +248,35 @@ export default function PreviewPage() {
   const returnChapterId = chapters.data?.some((chapter) => chapter.id === requestedChapterId)
     ? requestedChapterId : range.chapterId
   const resolvedEnd = range.endCp ?? canonicalLengthCp
-  const rangeValid = canonicalLengthCp > 0 && resolvedEnd > range.startCp
+  const rangeValid = Number.isInteger(range.startCp) && Number.isInteger(resolvedEnd)
+    && range.startCp >= 0 && resolvedEnd > range.startCp && resolvedEnd <= canonicalLengthCp
+  const invalidRange = rangeValid ? undefined : canonicalLengthCp
+    ? `请在 0 到 ${canonicalLengthCp} 之间填写整数，结束位置要大于起始位置。`
+    : book.isPending ? '正在读取书籍…' : '当前没有可处理的正文，请检查书籍与目录。'
+  const selectedChapter = chapters.data?.find(chapter => chapter.id === range.chapterId)
+  const availableProfiles = profiles.isSuccess ? profiles.data : undefined
+  const profile = availableProfiles?.find(item => item.id === profileId)
+  const profileReason = profiles.isPending ? '正在读取模型配置'
+    : !availableProfiles ? '请在处理配置中重新读取模型列表'
+    : !profile ? '请在处理配置中选择模型配置' : null
+  const quoteChapter = range.chapterId ?? chapters.data?.find(
+    chapter => chapter.start_cp <= range.startCp && chapter.end_cp >= resolvedEnd,
+  )?.id ?? null
 
   const content = useQuery({
-    queryKey: queryKeys.content(bookId ?? '', range.chapterId, 'preview'),
+    queryKey: [...queryKeys.content(bookId ?? '', range.chapterId, 'preview'), range.startCp, resolvedEnd],
     queryFn: ({ signal }) =>
       fetchContent(
         bookId as string,
-        { chapterId: range.chapterId, limit: 500 },
+        range.chapterId ? { chapterId: range.chapterId, limit: 500 }
+          : { startCp: range.startCp, endCp: resolvedEnd, limit: 500 },
         signal,
       ),
     enabled: Boolean(bookId) && rangeValid,
   })
   const quotes = useQuery({
-    queryKey: queryKeys.quotes(bookId ?? '', range.chapterId),
-    queryFn: ({ signal }) => fetchQuotes(bookId as string, { chapterId: range.chapterId, limit: 500 }, signal),
+    queryKey: queryKeys.quotes(bookId ?? '', quoteChapter),
+    queryFn: ({ signal }) => fetchQuotes(bookId as string, { chapterId: quoteChapter, limit: 500 }, signal),
     enabled: Boolean(bookId) && rangeValid,
   })
   const annotations = useQuery({
@@ -295,13 +309,15 @@ export default function PreviewPage() {
   const nodes = content.data?.nodes ?? []
   const candidates = useMemo<CandidateRange[]>(
     () =>
-      (quotes.data?.items ?? []).map((quote) => ({
-        quoteId: quote.quote_id,
-        startCp: quote.start_cp,
-        endCp: quote.end_cp,
-        nestingDepth: quote.nesting_depth,
-      })),
-    [quotes.data],
+      (quotes.data?.items ?? [])
+        .filter(quote => quote.start_cp >= range.startCp && quote.end_cp <= resolvedEnd)
+        .map((quote) => ({
+          quoteId: quote.quote_id,
+          startCp: quote.start_cp,
+          endCp: quote.end_cp,
+          nestingDepth: quote.nesting_depth,
+        })),
+    [quotes.data, range.startCp, resolvedEnd],
   )
   const items = annotations.data?.items ?? []
   const visibleItems = useMemo<AnnotationItemOut[]>(
@@ -327,6 +343,9 @@ export default function PreviewPage() {
     retry: false,
   })
   const estimate = rangeValid ? estimateQuery.data ?? null : null
+  const { items: plannedWindows, tokens, targets } = windowSelection(
+    range.chapterId ? estimate?.windows ?? [] : [], selectedWindowIds,
+  )
   const estimateClock = useRequestClock(estimateQuery.isFetching)
   useEffect(() => {
     if (!estimate) return
@@ -340,6 +359,8 @@ export default function PreviewPage() {
 
   const jobMutation = useMutation({
     mutationFn: async (mode: 'preview' | 'process') => {
+      if (invalidRange) throw new Error(invalidRange)
+      if (profileReason) throw new Error(profileReason)
       const skipReason = filterReasonFor(getGeneralSettings())
       if (skipReason) throw new Error(skipReason)
       const reason = dialogueStrategyDisabledReason(preferences.dialogueStrategy, budget.maxRecheckRounds)
@@ -350,13 +371,9 @@ export default function PreviewPage() {
       if (range.chapterId && (!estimate || estimateQuery.isFetching || estimateQuery.isError || selectedWindowIds.length === 0)) {
         throw new Error('请等待窗口预览完成并选择至少一个窗口')
       }
-      const plannedWindows = range.chapterId && estimate?.windows?.length
-        ? (estimate.windows ?? []).filter((window) => selectedWindowIds.includes(String(window.window_id)))
-        : []
       if (range.chapterId && plannedWindows.length === 0) {
         throw new Error('没有选中当前章节的有效窗口，不能开始处理')
       }
-      const selectedChapter = chapters.data?.find(chapter => chapter.id === range.chapterId)
       const totalEstimated = plannedWindows.reduce((total, window) => total + Math.max(1, Number(window.estimated_tokens) || 1), 0)
       const allocate = (limit: number | null, estimated: number) =>
         limit === null ? null : Math.max(1, Math.floor(limit * estimated / totalEstimated))
@@ -454,22 +471,38 @@ export default function PreviewPage() {
   if (strategyReason) runBlockers.push(strategyReason)
   if (!singleProgress && recentJobs.isPending) runBlockers.push('正在读取已有任务')
   if (recentJobs.isError) runBlockers.push('已有任务读取失败，请重新读取后再处理')
-  if (!rangeValid) runBlockers.push('处理范围无效')
-  if (profileId === '') runBlockers.push('请在处理配置中选择模型配置')
+  if (invalidRange) runBlockers.push(invalidRange)
+  if (profileReason) runBlockers.push(profileReason)
   if (rosterRequired && !rosterConfirmed) runBlockers.push('请先在确认人物步骤保存本章名单')
   if (range.chapterId && (!estimate || estimateQuery.isFetching || estimateQuery.isError)) {
-    runBlockers.push(estimateQuery.isError ? '窗口预览失败，请重新读取' : '正在读取窗口预览')
+    runBlockers.push(estimateQuery.isError ? '请重新估算窗口，或返回处理范围查看错误' : '正在读取窗口预览')
+  } else if (range.chapterId && !plannedWindows.length) {
+    runBlockers.push(estimate?.windows?.length ? '请在处理范围中勾选窗口' : '本章没有可处理的窗口，请换一章')
   }
-  if (range.chapterId && estimate && !(estimate.windows ?? []).some((window) => selectedWindowIds.includes(String(window.window_id)))) {
-    runBlockers.push('尚未选择要处理的窗口')
-  }
-  const runDisabled = runBlockers.length > 0 || jobMutation.isPending
+  if (jobMutation.isPending) runBlockers.unshift('正在添加任务，请等待提交完成')
+  const runDisabled = runBlockers.length > 0
+  const selection = (
+    <div className="ndr-run-selection" aria-live="polite">
+      <div>
+        <strong>{selectedChapter?.title ?? (range.startCp === 0 && resolvedEnd === canonicalLengthCp ? '整本书' : '自定义范围')}</strong>
+        <span>{profile ? `${profile.name} · ${profile.model}` : profileReason}</span>
+      </div>
+      <div>
+        <strong>{range.chapterId
+          ? `已选 ${plannedWindows.length}/${estimate?.window_count ?? '…'} 个窗口 · ${targets} 句对白`
+          : `字符位置 ${range.startCp} – ${resolvedEnd}`}</strong>
+        <span>{estimateQuery.isFetching ? '正在估算…' : estimateQuery.isError ? '估算失败'
+          : estimate ? `对白约 ${(range.chapterId ? tokens : estimate.total_tokens).toLocaleString()} Tokens` : '尚未估算'}</span>
+      </div>
+    </div>
+  )
   const selectedTask = singleTasks.find(task => task.job?.id === jobId)
   const usagePanel = (
     <section className="card ndr-preview-usage" id="processing-usage" tabIndex={-1} data-testid="preview-usage">
       <h2>用量</h2>
       {usage.isPending && <p className="hint">正在读取用量…</p>}
-      {usage.isError && <p className="status-error">用量读取失败。</p>}
+      {usage.isError && <ReadErrorNotice label="用量读取失败" error={usage.error}
+        retrying={usage.isFetching} onRetry={() => void usage.refetch()} />}
       {usage.data && <UsageSummary usage={usage.data} currentJob={currentJob} expandDetails={hash === 'processing-usage'} />}
     </section>
   )
@@ -509,6 +542,9 @@ export default function PreviewPage() {
         />
       )}
 
+      {profiles.isError && <ReadErrorNotice label="模型配置读取失败" error={profiles.error}
+        retrying={profiles.isFetching} onRetry={() => void profiles.refetch()} />}
+
       <ProcessingFlow steps={steps} current={currentStep} onChange={goToStep}
         running={Boolean(singleProgress?.running || batchProgress.running)} />
 
@@ -525,8 +561,7 @@ export default function PreviewPage() {
         <div className="ndr-step-heading">
           <div>
             <h3>选择处理方式</h3>
-            <p className="hint">单章可选择窗口；批量按章节自动处理。</p>
-            <p className="hint">模型与处理偏好自动记忆，单章与批量共用。</p>
+            <p className="hint">单章可挑选对白，批量按章自动处理。两种方式共用并记住下方设置。</p>
           </div>
         </div>
         <div className="ndr-radio-row">
@@ -556,10 +591,11 @@ export default function PreviewPage() {
       </section>
 
       <section className="card ndr-shared-configuration">
-      <ThinkingSettings compact disabled={jobMutation.isPending} profiles={profiles.data ?? []}
+      {profiles.isPending && <p role="status">正在读取模型配置…</p>}
+      {availableProfiles && <ThinkingSettings compact disabled={jobMutation.isPending} profiles={availableProfiles}
         disabledReason="正在保存本次任务，请稍后调整下一次处理的配置。"
         profileId={profileId} onProfileChange={setProfileId}
-        profileTestId={processingMode === 'batch' ? 'batch-profile' : 'preview-profile'} />
+        profileTestId={processingMode === 'batch' ? 'batch-profile' : 'preview-profile'} />}
       <CollapsibleBlock title="对白策略与人物修复" defaultOpen={false}>
       <DialogueStrategySettings value={preferences.dialogueStrategy} rounds={preferences.maxRecheckRounds}
         disabled={jobMutation.isPending}
@@ -579,13 +615,14 @@ export default function PreviewPage() {
           <span className="ndr-step-badge" aria-hidden="true">2</span>
           <div>
             <h3>选择处理范围</h3>
-            <p className="hint">选择章节和对白窗口；模型配置可返回处理配置调整。</p>
+            <p className="hint">按章可勾选窗口。也可以选择整本，或手动填写字符位置。</p>
           </div>
         </div>
         <RangePicker
           chapters={chapters.data ?? []}
           value={range}
           canonicalLengthCp={canonicalLengthCp}
+          invalidReason={invalidRange}
           onChange={(next) => {
             setRange(next)
             if (next.chapterId !== range.chapterId || next.startCp !== range.startCp || next.endCp !== range.endCp) {
@@ -630,7 +667,7 @@ export default function PreviewPage() {
         bookId={bookId}
         bookVersionId={book.data?.active_version_id ?? null}
         chapterId={range.chapterId}
-        profileId={profileId}
+        profileId={profile?.id ?? ''}
         inferenceOptions={options}
         onConfirmedChange={handleRosterConfirmedChange}
       />
@@ -640,12 +677,12 @@ export default function PreviewPage() {
         <div className="ndr-step-heading">
           <span className="ndr-step-badge" aria-hidden="true">{range.chapterId ? 4 : 3}</span>
           <div>
-            <h3>对白处理（试运行与正式处理）</h3>
-            <p className="hint">
-              {range.chapterId ? '先确认本章人物，再提交对白处理。' : '整本或自定义范围可直接提交对白处理。'}试运行与正式处理都会保存标注。
-            </p>
+            <h3>对白处理</h3>
+            <p className="hint">试运行和正式处理都会保存标注。{profile?.protocol === 'fake-provider'
+              ? '当前使用本地模拟服务。' : '调用模型可能产生费用。'}</p>
           </div>
         </div>
+        <div data-testid="run-selection">{selection}</div>
         <CollapsibleBlock title="预算与并发" summary="留空额度表示不限，按当前设置提交任务。" defaultOpen={false}>
         <div className="ndr-processing-budget">
         <BudgetForm value={budget} onChange={setBudget} />
@@ -662,7 +699,7 @@ export default function PreviewPage() {
               data-testid="preview-concurrency"
             />
           </label>
-          <p className="hint">只影响所选对白窗口；人物识别仍会先读取本章全文。</p>
+          <p className="hint">只影响对白窗口，不改变人物识别范围。</p>
         </fieldset>
         </div>
         </CollapsibleBlock>
@@ -674,7 +711,7 @@ export default function PreviewPage() {
             data-testid="preview-estimate"
             title={!rangeValid ? '请先选择有效的处理范围。' : estimateQuery.isFetching ? '正在生成窗口预览，请等待完成。' : jobMutation.isPending ? '正在提交窗口任务，请等待完成。' : strategyReason ?? undefined}
           >
-            重新预览窗口与估算
+            重新估算（本地）
           </button>
           <button
             type="button"
@@ -698,7 +735,7 @@ export default function PreviewPage() {
         </div>
         {runBlockers.length > 0 && (
           <p className="hint" data-testid="preview-run-hint">
-            暂不能开始对白归属：{runBlockers.join('；')}。
+            {runBlockers[0]}
           </p>
         )}
         {error && (
@@ -716,7 +753,7 @@ export default function PreviewPage() {
           </p>
         )}
         <OperationTimer {...estimateClock} />
-        {estimate && <EstimateSummary estimate={estimate} />}
+        {estimate && <EstimateSummary estimate={estimate} chapter={rosterRequired} />}
       </section>
 
       </div>
@@ -728,7 +765,7 @@ export default function PreviewPage() {
           initialChapterId={requestedChapterId}
           bookVersionId={book.data?.active_version_id}
           chapters={chapters.data ?? []}
-          profiles={profiles.data ?? []}
+          profiles={availableProfiles ?? []}
           showConfiguration
           showQueueLink={false}
           onFinished={() => {
@@ -772,12 +809,10 @@ export default function PreviewPage() {
           aria-labelledby="single-task-details-heading" data-testid="single-task-details" data-job-id={jobId}>
           <h3 id="single-task-details-heading">{selectedTask ? `窗口 ${selectedTask.ordinal} 任务详情` : '任务详情'}</h3>
           <JobPanel key={jobId} jobId={jobId} onUpdate={handleJobUpdate} compact />
-          <CollapsibleBlock title="重新处理此范围" defaultOpen={false}>
+          <CollapsibleBlock title="重新处理当前选择" defaultOpen={false}>
           <div className="ndr-recompute-entry" data-testid="recompute-entry">
-            <p className="hint">
-              暂停、限流、额度用尽或失败后，可调整预算重新处理。
-              已完成窗口复用缓存，其余窗口按实际模型调用计费。
-            </p>
+            {selection}
+            <p className="hint">{runBlockers[0] ?? '可调整预算重新处理。新任务使用上方选择，命中缓存的窗口会复用结果。'}</p>
             <button
               type="button"
               disabled={runDisabled}
@@ -785,7 +820,7 @@ export default function PreviewPage() {
               data-testid="preview-recompute"
               title={runDisabled ? runBlockers.join('；') : undefined}
             >
-              用当前预算重新处理此范围（可能计费）
+              重新处理当前选择（可能计费）
             </button>
           </div>
           </CollapsibleBlock>
@@ -820,15 +855,14 @@ export default function PreviewPage() {
             </label>
           </div>
           <p className="hint" data-testid="view-summary">
-            当前字符位置 {range.startCp} – {resolvedEnd}，
-            已标注 {items.length} 条，候选 {candidates.length} 条。
+            字符位置 {range.startCp} – {resolvedEnd} · 已标注 {items.length} 条 · 已载入候选 {candidates.length} 条
+            {(content.data?.next_cursor || quotes.data?.next_cursor) && '（仅预览部分内容，完整结果请去阅读页）'}
           </p>
         </div>
 
         {viewMode === 'annotated' && (
           <div className="ndr-preview-side">
             <div>
-              <h3>说话人图例</h3>
               <SpeakerLegend
                 legend={annotations.data?.legend ?? []}
                 onFocus={(item) => focusQuote(item.first_quote_id)}
@@ -853,12 +887,18 @@ export default function PreviewPage() {
           </div>
         )}
 
-                <div
+        {content.isError && <ReadErrorNotice label="正文读取失败" error={content.error}
+          retrying={content.isFetching} onRetry={() => void content.refetch()} />}
+        {quotes.isError && <ReadErrorNotice label="对白读取失败" error={quotes.error}
+          retrying={quotes.isFetching} onRetry={() => void quotes.refetch()} />}
+        {annotations.isError && <ReadErrorNotice label="标注读取失败" error={annotations.error}
+          retrying={annotations.isFetching} onRetry={() => void annotations.refetch()} />}
+        <div
           className="ndr-reader-content ndr-preview-document"
           data-testid="preview-document"
           ref={documentRef}
         >
-          {nodes.length === 0 && <p className="hint">这个范围还没有可显示的正文。</p>}
+          {content.isSuccess && !nodes.length && <p className="hint">这里没有完整段落，请扩大范围或选择整章。</p>}
           {nodes.length > 0 && (
             <DocumentRenderer
               bookId={bookId}

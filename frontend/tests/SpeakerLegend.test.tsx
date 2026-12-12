@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { SpeakerLegend } from '../src/components/SpeakerLegend'
@@ -29,5 +29,28 @@ describe('SpeakerLegend tooltips', () => {
       first_quote_id: 'q1', description: '', quote_count: 7,
     }]} />)
     expect(screen.getByRole('button')).toHaveAttribute('title', '轻浮男客')
+  })
+
+  it('长图例默认收起，按组分页，同名组各自定位且只显示一次姓名', () => {
+    const legend = Array.from({ length: 6 }, (_, index) => ({
+      group_id: `g${index}`, label: '林舟', scene_id: `s${index}`, color_index: index,
+      first_quote_id: `q${index}`, description: `人物说明 ${index}`, quote_count: index + 1,
+    }))
+    const onFocus = vi.fn()
+    const view = render(<SpeakerLegend onFocus={onFocus} legend={legend} />)
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /展开说话人图例/ }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(5)
+    const first = screen.getByTitle('林舟：人物说明 0')
+    expect(first).toHaveTextContent(/^〔林舟〕\s*1 句$/)
+    expect(first).toHaveAccessibleName('跳到林舟的首句对白，共 1 句')
+    fireEvent.click(first)
+    expect(onFocus).toHaveBeenCalledWith(legend[0])
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    fireEvent.click(screen.getByTitle('林舟：人物说明 5'))
+    expect(onFocus).toHaveBeenLastCalledWith(legend[5])
+    view.rerender(<SpeakerLegend onFocus={onFocus} legend={[legend[0], ...legend.slice(1).reverse()]} />)
+    expect(screen.getAllByRole('listitem')).toHaveLength(5)
   })
 })

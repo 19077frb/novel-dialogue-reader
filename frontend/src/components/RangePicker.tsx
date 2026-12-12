@@ -14,10 +14,12 @@ export interface RangePickerProps {
   chapters: ChapterOut[]
   value: RangeValue
   canonicalLengthCp: number
+  invalidReason?: string
   onChange: (value: RangeValue) => void
 }
 
-export function RangePicker({ chapters, value, canonicalLengthCp, onChange }: RangePickerProps) {
+export function RangePicker({ chapters, value, canonicalLengthCp, invalidReason, onChange }: RangePickerProps) {
+  const custom = !value.chapterId && (value.startCp !== 0 || (value.endCp ?? canonicalLengthCp) !== canonicalLengthCp)
   const selectChapter = (chapterId: string) => {
     if (chapterId === '') {
       onChange({ chapterId: null, startCp: 0, endCp: null })
@@ -34,11 +36,12 @@ export function RangePicker({ chapters, value, canonicalLengthCp, onChange }: Ra
       <label>
         章节
         <select
-          value={value.chapterId ?? ''}
+          value={value.chapterId ?? (custom ? 'custom' : '')}
           onChange={(event) => selectChapter(event.target.value)}
           data-testid="range-chapter"
         >
           <option value="">整本（0 – {canonicalLengthCp}）</option>
+          {custom && <option value="custom" disabled>自定义范围</option>}
           {chapters.map((chapter) => (
             <option key={chapter.id} value={chapter.id}>
               {chapter.ordinal + 1}. {chapter.title}（{chapter.start_cp} – {chapter.end_cp}）
@@ -61,13 +64,13 @@ export function RangePicker({ chapters, value, canonicalLengthCp, onChange }: Ra
           />
         </label>
         <label>
-          结束字符位置（留空=到书末）
+          结束字符位置
           <input
             type="number"
             min={1}
             max={canonicalLengthCp}
             value={value.endCp ?? ''}
-            placeholder={String(canonicalLengthCp)}
+            placeholder={`书末 ${canonicalLengthCp}`}
             onChange={(event) => {
               const raw = event.target.value
               onChange({
@@ -80,11 +83,12 @@ export function RangePicker({ chapters, value, canonicalLengthCp, onChange }: Ra
           />
         </label>
       </div>
+      {invalidReason ? <p className="status-error" role="alert">{invalidReason}</p> :
       <p className="hint" data-testid="range-summary">
         本次范围：{value.startCp} – {value.endCp ?? canonicalLengthCp}（共{' '}
         {Math.max(0, (value.endCp ?? canonicalLengthCp) - value.startCp)} 字符）
-      </p>
-      <p className="hint">字符位置从 0 开始，结束位置不包含在范围内；标点、换行和单个表情也计入字符数。</p>
+      </p>}
+      <p className="hint">从 0 开始，不含结束位置。结束留空到书末。手动修改后按自定义范围处理。</p>
     </fieldset>
   )
 }
