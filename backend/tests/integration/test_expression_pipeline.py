@@ -32,11 +32,11 @@ from ndr.storage.models import (
 from ndr.storage.transactions import transaction
 
 
-@pytest.mark.parametrize("shape", ["singleton", "extra_null", "missing"])
+@pytest.mark.parametrize("shape", ["singleton", "extra_null", "missing", "no_evidence"])
 def test_primary_singletons_and_missing_rows_preserve_valid_proof(fake_provider_client, shape):
     client = fake_provider_client
     client.app.state.settings.retain_completed_call_details = True
-    partial = shape == "missing"
+    partial = shape in {"missing", "no_evidence"}
     create, factory = prepare(client, all_quotes=partial)
     job = create("single-or-missing")
     with transaction(factory) as session:
@@ -47,8 +47,11 @@ def test_primary_singletons_and_missing_rows_preserve_valid_proof(fake_provider_
         async def generate_labels(self, request):
             result = await super().generate_labels(request)
             first = result["labels"][0]
-            first["evidence"] = first["evidence"][0]
-            result["labels"] = first if shape == "singleton" else [first, None]
+            if shape == "no_evidence":
+                first.update(basis="response_link", evidence=[])
+            else:
+                first["evidence"] = first["evidence"][0]
+                result["labels"] = first if shape == "singleton" else [first, None]
             if partial:
                 result["_usage"] = {"unknown": True}
             return result
@@ -64,10 +67,13 @@ def test_primary_singletons_and_missing_rows_preserve_valid_proof(fake_provider_
         assert sum(row.status is AnnotationStatus.ACCEPTED for row in rows) == 1
         run = session.scalar(select(InferenceRun))
         original = decode_archive(run.call_archive)["adapter_result"]["labels"]
-        if shape != "singleton":
-            assert original[-1] is None
-            original = original[0]
-        assert isinstance(original["evidence"], str)
+        if shape == "no_evidence":
+            assert original[0]["evidence"] == []
+            assert sum(row.status is AnnotationStatus.PROVISIONAL for row in rows) == 1
+        elif shape == "singleton":
+            assert isinstance(original["evidence"], str)
+        else:
+            assert original[-1] is None and isinstance(original[0]["evidence"], str)
         if partial:
             assert run.usage_json is None
             assert session.scalar(select(ResultCache)) is None

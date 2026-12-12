@@ -1,6 +1,7 @@
 """Authored fixtures: local warnings do not upgrade evidence or invent identities."""
 
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -31,6 +32,24 @@ def payload():
         {"q": q, "kind": "speech", "character": "C1", "basis": "direct", "evidence": ["E1"]}
         for q in task().quote_ids
     ]}
+
+
+@pytest.mark.parametrize("basis", ["response_link", "style_only", "coreference", "direct"])
+def test_first_scene_slot_missing_evidence_does_not_drop_other_labels(basis):
+    current = task()
+    current = replace(current, candidates=(replace(current.candidates[0], existing_ref=None),))
+    raw = payload()
+    raw["labels"][0].update(basis=basis, evidence=[])
+    with pytest.raises(InvalidModelOutput) as exc:
+        compile_expression_output(raw, current)
+    assert "missing_character_evidence" in exc.value.details["codes"]
+    result = recover_expression_output(raw, current)
+    assert set(result.warnings) == {"quote1"}
+    assert result.compilation.acceptance_ceilings == {"quote1": AnnotationStatus.PROVISIONAL}
+    first, *others = result.compilation.output.labels
+    assert first.evidence_refs == ["quote1"]
+    assert all(row.evidence_refs == ["proof"] for row in others)
+    assert raw["labels"][0]["evidence"] == []
 
 
 @pytest.mark.parametrize("proof", ["G1", "B1", "UNSENT", "Q1"])

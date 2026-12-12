@@ -183,6 +183,9 @@ def recover_expression_output(payload, task):
                 label = OwnerLabel.model_validate(primary)
                 if (set(label.evidence) - proofs
                         or label.character is not None and label.character not in identities
+                        # First use of a known character can open a new scene slot.
+                        # Even indirect attributions need proof for that association.
+                        or label.character in known and not label.evidence
                         or label.character is None and (
                             label.basis != "insufficient" or label.evidence)
                         or label.character is not None and label.basis == "insufficient"
