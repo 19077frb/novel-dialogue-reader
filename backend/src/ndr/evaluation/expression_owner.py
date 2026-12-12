@@ -11,6 +11,7 @@ from ndr.domain.common import ApiModel
 from ndr.evaluation.compact import DiscoveredCharacter
 from ndr.llm.nonperson_policy import nonperson_policy
 from ndr.llm.prompts.labeling import IDENTITY_LINKING_POLICY
+from ndr.llm.prompts.transport import expression_json
 from ndr.scenes.acceptance import decide_acceptance
 
 from .enumerated_view import ENUMERATED_VIEW_POLICY
@@ -90,7 +91,7 @@ class ExplicitOwnerProtocol:
     def messages(self):
         return [
             {"role": "system", "content": self.system},
-            {"role": "user", "content": json.dumps(self.guard.guard.view, ensure_ascii=False)},
+            {"role": "user", "content": expression_json(self.task, self.guard.guard.view)},
         ]
 
     def fingerprint(self):

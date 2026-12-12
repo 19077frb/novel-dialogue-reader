@@ -23,6 +23,7 @@ from ..llm.expression_review import (
 from ..llm.expression_review import (
     snapshot as proposal_snapshot,
 )
+from ..llm.prompts.transport import expression_json
 from ..llm.receipt import ProviderResult
 from ..storage.cache import fingerprint
 from ..storage.models import Annotation, InferenceRun, Job, JobWindow
@@ -489,7 +490,8 @@ def run_review_pipeline(
                         "允许有证据的第三种人物答案；无法区分则未知。"
                         "不得改变场景，breaks为空。\n"
                     )
-                    + json.dumps(
+                    + expression_json(
+                        task,
                         {
                             "first": base,
                             "review": second[0],
@@ -506,7 +508,6 @@ def run_review_pipeline(
                                 else {}
                             ),
                         },
-                        ensure_ascii=False,
                     ),
                 }
             )

@@ -17,6 +17,7 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from ..characters.prompt_catalog import IDENTITY_PROMPT_VERSION, check_version, compact_catalog
 from ..llm.adapter import ProviderAdapter
 from ..llm.errors import InvalidModelOutput, ProviderError
 from ..llm.prompts import LABELING_PROMPT_VERSION, build_labeling_messages
@@ -267,16 +268,15 @@ def _messages_for(
         ),
         None,
     )
+    check_version(state.identity_prompt_version)
     if state.identity_prompt_version:
-        from ..characters.prompt_catalog import check_version, compact_catalog
-
-        check_version(state.identity_prompt_version)
         context = "\n".join(f.text for f in window.fragments)
         confirmed_records = compact_catalog(confirmed_records, context=context)
         book_records = compact_catalog(book_records, context=context)
         if pov_character is not None:
             pov_character = compact_catalog([pov_character], context=context)[0]
     messages = build_labeling_messages(
+        compact=state.identity_prompt_version == IDENTITY_PROMPT_VERSION,
         context_lines=(),
         context_records=context_records,
         target_ids=[alias(ref) for ref in window.target_quote_ids],

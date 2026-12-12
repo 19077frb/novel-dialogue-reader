@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 
 from ..nonperson_policy import NONPERSON_POLICY
 from ..schemas import output_json_schema
+from .transport import compact_schema
 
 LABELING_PROMPT_VERSION = "labeling-20"
 DATA_DELIMITER = "<<<NDR_DATA>>>"
@@ -163,6 +165,33 @@ def _output_example(*, target_ids: Sequence[str], scene_ref: str) -> str:
     )
 
 
+def _share_catalog_entries(task):
+    """Keep distinct identities, provenance and any context-specific relation selection."""
+    book = task["known_book_characters"]
+    confirmed = {p["character_id"]: p for p in task["confirmed_chapter_characters"]}
+    task["known_book_characters"] = [
+        p for p in book if p != confirmed.get(p["character_id"])
+    ]
+    # The old name/description list mirrors the unique visible book names.
+    # Keep unmatched rows and ambiguous names even if one description agrees.
+    counts = Counter(p["name"] for p in book)
+    mirrors = {
+        p["name"]: {"name": p["name"], "description": p["description"]}
+        for p in book if p["name"] and counts[p["name"]] == 1
+    }
+    task["known_chapter_characters"] = [
+        p for p in task["known_chapter_characters"] if p != mirrors.get(p["name"])
+    ]
+    pov = task["pov_character"]
+    if pov and pov == confirmed.get(pov["character_id"]):
+        task["pov_character"] = {"character_id": pov["character_id"], "name": pov["name"]}
+    if confirmed:
+        task["catalog_rule"] = (
+            "全书候选合看confirmed_chapter_characters和known_book_characters，"
+            "相同资料只列一次。视角候选按character_id查本章目录；目录不代表在场。"
+        )
+
+
 def build_labeling_messages(
     *,
     context_lines: Sequence[str],
@@ -179,12 +208,16 @@ def build_labeling_messages(
     confirmed_characters: Sequence[Mapping[str, object]] | None = None,
     book_characters: Sequence[Mapping[str, object]] | None = None,
     pov_character: Mapping[str, object] | None = None,
+    compact: bool = False,
 ) -> list[dict[str, str]]:
     """构造一次标注调用的消息列表（小说作为数据传入）。"""
 
-    schema_text = schema_json or json.dumps(
-        output_json_schema(), ensure_ascii=False, separators=(",", ":")
-    )
+    schema_text = schema_json
+    if not schema_text:
+        schema = output_json_schema()
+        schema_text = json.dumps(
+            compact_schema(schema) if compact else schema, ensure_ascii=False, separators=(",", ":")
+        )
     task = {
         "schema_version": "1.0",
         "scene_ref": scene_ref,
@@ -195,6 +228,8 @@ def build_labeling_messages(
         "pov_character": dict(pov_character or {}),
         "locked_results": locked_summary or "",
     }
+    if compact:
+        _share_catalog_entries(task)
     if context_records is None:
         # 兼容没有逐段结构化引用的调用方；结构化路径直接从 records 的 kind/ref
         # 推导目标、Gap 和证据集合，避免把同一批 ID 在提示词中重复三次。

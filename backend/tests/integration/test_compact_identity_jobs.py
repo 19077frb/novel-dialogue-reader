@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from integration.test_expression_pipeline import StageAdapter, prepare
 from ndr.characters.prompt_catalog import IDENTITY_PROMPT_VERSION
 from ndr.domain.enums import JobState
@@ -20,6 +22,7 @@ def test_new_job_and_independent_review_share_compact_transport(fake_provider_cl
     class Observing(StageAdapter):
         async def generate_labels(self, payload):
             data = json.loads(payload["messages"][1]["content"])
+            assert payload["messages"][1]["content"] == json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             assert len(data["effective_identity_profiles"]) == len(data["candidates"])
             assert all("canonical_name" not in p and "description" not in p
                        for p in data["effective_identity_profiles"])
@@ -32,20 +35,25 @@ def test_new_job_and_independent_review_share_compact_transport(fake_provider_cl
     assert len(adapter.calls) == 2
 
 
-def test_preexisting_full_profile_job_recovery_keeps_exact_old_request(fake_provider_client, monkeypatch):
+@pytest.mark.parametrize("version", [None, "identity-prompt-compact-1"])
+def test_preexisting_job_recovery_keeps_exact_old_request(fake_provider_client, monkeypatch, version):
     client = fake_provider_client
     create, factory = prepare(client)
     job_id = create("historical-transport")["id"]
     with transaction(factory) as session:
         job = session.get(Job, job_id)
         scope = json.loads(job.range_json)
-        scope.pop("identity_prompt_version")
+        if version is None:
+            scope.pop("identity_prompt_version")
+        else:
+            scope["identity_prompt_version"] = version
         job.range_json = json.dumps(scope)
 
     class Observing(StageAdapter):
         async def generate_labels(self, payload):
             data = json.loads(payload["messages"][1]["content"])
-            assert all("canonical_name" in p for p in data["effective_identity_profiles"])
+            assert payload["messages"][1]["content"] == json.dumps(data, ensure_ascii=False)
+            assert all(("canonical_name" in p) == (version is None) for p in data["effective_identity_profiles"])
             return await super().generate_labels(payload)
 
     adapter = Observing(["林舟"])

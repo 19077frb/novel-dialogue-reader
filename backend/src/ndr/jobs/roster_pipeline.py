@@ -11,6 +11,7 @@ from copy import deepcopy
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
+from ..characters.prompt_catalog import IDENTITY_PROMPT_VERSION
 from ..characters.service import complete_textless_chapter, store_roster_candidates
 from ..context.budget import estimate_tokens
 from ..diagnostics import log_event, log_failure
@@ -450,7 +451,10 @@ class _Pipeline:
                 task = plan.task_payload()
                 if repair_error:
                     task["previous_error"] = repair_error[:1000]
-                repair_messages = build_roster_repair_messages(messages, task)
+                repair_messages = build_roster_repair_messages(
+                    messages, task,
+                    compact=scope.get("identity_prompt_version") == IDENTITY_PROMPT_VERSION,
+                )
                 try:
                     value, _ = self.attempt(
                         f"repair:{index}",

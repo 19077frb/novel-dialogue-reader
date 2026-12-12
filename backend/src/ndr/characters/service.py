@@ -811,6 +811,7 @@ def roster_messages(
         chapter_title=chapter.title,
         chapter_lines=text.splitlines() or [""],
         existing_characters=catalog,
+        compact=prompt_version == IDENTITY_PROMPT_VERSION,
         sourced=(json.loads(job.range_json or "{}").get("roster_protocol")
                  in SOURCED_ROSTER_VERSIONS),
     )

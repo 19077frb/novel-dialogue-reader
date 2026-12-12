@@ -10,6 +10,7 @@ import json
 from collections.abc import Mapping, Sequence
 
 from .labeling import DATA_DELIMITER, IDENTITY_LINKING_POLICY, escape_data_markers
+from .transport import compact_schema
 
 ROSTER_PROMPT_VERSION = "roster-11"
 
@@ -67,6 +68,7 @@ def build_roster_messages(
     chapter_lines: Sequence[str],
     existing_characters: Sequence[Mapping[str, object]],
     sourced: bool = False,
+    compact: bool = False,
 ) -> list[dict[str, str]]:
     task = {
         "schema_version": "1.0",
@@ -93,7 +95,8 @@ def build_roster_messages(
         from ..sourced_roster import SourcedRosterOutput
 
         task["schema_version"] = "1.1"
-        task["output_schema"] = SourcedRosterOutput.model_json_schema()
+        schema = SourcedRosterOutput.model_json_schema()
+        task["output_schema"] = compact_schema(schema) if compact else schema
         system = system.replace(
             "不确定时选择证据最强的候选。", "不确定时不强制选择视角人物。",
         ).replace(

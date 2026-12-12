@@ -338,7 +338,9 @@ EPUB 会沿用原书目录中的卷、章、子章节关系，保留插画。有
 
 ### 生成与思考设置
 
-可调整单次调用的输出上限（Max Tokens）、随机性（Temperature）、采样范围（Top P）和以秒计的请求超时（Timeout），并设置默认思考模式（Thinking Mode）与强度（Reasoning Effort）。留空或选择服务默认时，由模型服务决定。
+每次请求可设置输出上限（Max Tokens）、随机性（Temperature）、采样范围（Top P）和超时秒数（Timeout）。模型支持思考时，还可分别设置思考模式和强度。
+
+使用 DeepSeek 官方 `deepseek-flash` 的 OpenAI Chat Completions 接口时，建议先让思考模式和强度都使用“模型服务默认”，在处理页两项都选“沿用模型配置”。[官方思考模式说明](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)列出的默认值为开启、高强度。要试低强度，在处理页选择“开启”和“低”，先用一小段熟悉的对白核对人物，再决定是否批量使用。第三方服务的默认值可能不同。
 
 处理页的“沿用模型配置”使用这里的默认思考设置；处理页明确选择其他模式只影响该任务，不修改默认值。关闭思考时不使用强度。
 

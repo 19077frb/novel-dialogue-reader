@@ -7,8 +7,25 @@ from fastapi.testclient import TestClient
 from ndr.config import Settings
 from ndr.domain.enums import CredentialMode
 from ndr.jobs.service import profile_snapshot
+from ndr.llm.adapters.chat_completions import ChatCompletionsAdapter
+from ndr.llm.prompts import build_labeling_messages
 from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import Job, ModelProfile
+
+
+def test_flash_compact_messages_preserve_provider_defaults_and_explicit_low():
+    profile = ModelProfile(
+        model="deepseek-flash", protocol="chat-completions-compatible",
+        base_url="https://example.invalid", credential_mode=CredentialMode.NONE, params_json="{}",
+    )
+    messages = build_labeling_messages(context_lines=["「请进。」"], target_ids=["Q1"], compact=True)
+    for options, expected in [({}, {}), ({"reasoning_effort": "low"}, {"reasoning_effort": "low"})]:
+        adapter = ChatCompletionsAdapter(base_url=profile.base_url, model=profile.model,
+                                         params=profile_snapshot(profile, options)["params"])
+        assert adapter._payload(messages, max_tokens=4096, json_object=True) == {
+            "model": "deepseek-flash", "messages": messages, "max_tokens": 4096,
+            "response_format": {"type": "json_object"}, **expected,
+        }
 
 
 def test_inherited_defaults_and_explicit_overrides() -> None:
