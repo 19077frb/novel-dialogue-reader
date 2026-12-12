@@ -244,7 +244,6 @@ textarea {
 .ndr-field,
 .ndr-import-controls label,
 .ndr-toolbar label,
-.ndr-profile-form label,
 .ndr-range-picker label,
 .ndr-budget-form label,
 .ndr-review-filters label,
@@ -777,14 +776,7 @@ textarea:focus-visible {
 
 /* ---------- 模型配置页 ---------- */
 
-.ndr-profile-form {
-  display: grid;
-  gap: 12px;
-  max-width: 720px;
-}
-
-.ndr-profile-card,
-.ndr-profile-form fieldset {
+.ndr-profile-card {
   border: 1px solid var(--ndr-border);
   border-radius: var(--ndr-radius-control);
   padding: 12px;
@@ -823,11 +815,7 @@ textarea:focus-visible {
 .ndr-profile-card dl { grid-template-columns: max-content minmax(0, 1fr); }
 .ndr-profile-card dd { margin-left: 0; overflow-wrap: anywhere; }
 .ndr-profile-card h3 { min-width: 0; overflow-wrap: anywhere; }
-.ndr-profile-form > *, .ndr-field { min-width: 0; }
-.ndr-profile-form .ndr-range-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@media (max-width: 600px) {
-  .ndr-profile-form .ndr-range-grid { grid-template-columns: minmax(0, 1fr); }
-}
+.ndr-field { min-width: 0; }
 
 .ndr-badge-key {
   border-color: var(--ndr-ok);

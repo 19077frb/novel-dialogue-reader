@@ -16,14 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import create_fake_profile, import_sample
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.context.budget import BudgetPolicy
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs.scheduler import run_job
 from ndr.jobs.service import digest_request, usage_summary
 from ndr.llm.adapters.fake import FakeProviderAdapter
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     Annotation,
     AnnotationHistory,
@@ -93,11 +93,6 @@ def _create_job(
     return response.json()["data"]
 
 
-def _factory(settings: Settings):  # noqa: ANN202
-    engine = create_db_engine(settings)
-    return engine, create_session_factory(engine)
-
-
 @pytest.mark.parametrize("rounds", [0, 1, 3])
 def test_full_window_review_rounds_cover_all_quotes_and_resume_without_first_call(
     fake_provider_client: TestClient, migrated_settings: Settings, rounds: int,
@@ -113,8 +108,7 @@ def test_full_window_review_rounds_cover_all_quotes_and_resume_without_first_cal
     assert outcome.recheck_targets == 2 * rounds
     assert len(adapter.calls) == 1 + rounds
     assert all(len(call["payload"]["target_quote_ids"]) == 2 for call in adapter.calls)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             row = session.get(Job, job["id"])
             checkpoint = json.loads(row.checkpoint_json)
@@ -129,8 +123,6 @@ def test_full_window_review_rounds_cover_all_quotes_and_resume_without_first_cal
                           adapter_factory=lambda job, snapshot: adapter)
         assert resumed.state is JobState.COMPLETED
         assert len(adapter.calls) == 1 + rounds  # completed round reused from matching cache
-    finally:
-        engine.dispose()
 
 
 def test_full_review_checks_accepted_quotes_without_downgrading_them(
@@ -150,15 +142,11 @@ def test_full_review_checks_accepted_quotes_without_downgrading_them(
     assert outcome.state is JobState.COMPLETED
     assert outcome.recheck_calls == 2
     assert len(adapter.calls) == 3
-    engine, factory = _factory(migrated_settings)
-    try:
-        with factory() as session:
-            annotations = list(session.scalars(select(Annotation)))
-            assert len(annotations) == 2
-            assert all(a.status.value == "ACCEPTED" for a in annotations)
-            assert all(a.version == 1 for a in annotations)
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, factory() as session:
+        annotations = list(session.scalars(select(Annotation)))
+        assert len(annotations) == 2
+        assert all(a.status.value == "ACCEPTED" for a in annotations)
+        assert all(a.version == 1 for a in annotations)
 
 
 def test_full_review_is_not_capped_by_quote_count_and_preserves_manual_locks(
@@ -170,20 +158,19 @@ def test_full_review_is_not_capped_by_quote_count_and_preserves_manual_locks(
                       profile_id=_profile(fake_provider_client), key="five-quote-review",
                       range_payload={"start_cp": 0, "end_cp": len(sample)},
                       max_recheck_rounds=1)
-    engine, factory = _factory(migrated_settings)
 
-    class LockAdapter(FakeProviderAdapter):
-        async def generate_labels(self, payload):
-            if self.calls:
-                with transaction(factory) as session:
-                    first = session.scalar(select(Annotation).where(
-                        Annotation.quote_id == payload["target_quote_ids"][0]))
-                    first.user_locked = True
-                self.labeling_mode = "deterministic"
-            return await super().generate_labels(payload)
+    with session_scope(migrated_settings) as factory:
+        class LockAdapter(FakeProviderAdapter):
+            async def generate_labels(self, payload):
+                if self.calls:
+                    with transaction(factory) as session:
+                        first = session.scalar(select(Annotation).where(
+                            Annotation.quote_id == payload["target_quote_ids"][0]))
+                        first.user_locked = True
+                    self.labeling_mode = "deterministic"
+                return await super().generate_labels(payload)
 
-    adapter = LockAdapter()
-    try:
+        adapter = LockAdapter()
         outcome = run_job(factory, migrated_settings, job_id=job["id"],
                           adapter_factory=lambda job, snapshot: adapter)
         assert outcome.state is JobState.COMPLETED
@@ -194,8 +181,6 @@ def test_full_review_is_not_capped_by_quote_count_and_preserves_manual_locks(
             locked = session.scalar(select(Annotation).where(Annotation.user_locked.is_(True)))
             assert locked.status.value == "UNKNOWN"
             assert locked.version == 1
-    finally:
-        engine.dispose()
 
 
 def test_estimate_includes_all_review_rounds(fake_provider_client: TestClient) -> None:
@@ -218,8 +203,7 @@ def test_legacy_job_request_digest_survives_nullable_rounds_field(
     profile_id = _profile(fake_provider_client)
     job = _create_job(fake_provider_client, book_id=data["book_id"],
                       profile_id=profile_id, key="legacy-review-digest", max_rechecks=2)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             row = session.get(Job, job["id"])
             assert "max_recheck_rounds" not in json.loads(row.budget_json)
@@ -236,8 +220,6 @@ def test_legacy_job_request_digest_survives_nullable_rounds_field(
         restored = _create_job(fake_provider_client, book_id=data["book_id"],
                                profile_id=profile_id, key="legacy-review-digest", max_rechecks=2)
         assert restored["id"] == job["id"]
-    finally:
-        engine.dispose()
 
 
 def test_full_review_keeps_existing_scenes_and_covers_each_scene(
@@ -249,8 +231,7 @@ def test_full_review_keeps_existing_scenes_and_covers_each_scene(
                       max_recheck_rounds=0)
     adapter = FakeProviderAdapter()
     _run(migrated_settings, job["id"], lambda job, snapshot: adapter)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             quotes = list(session.scalars(select(Quote).order_by(Quote.start_cp)))
             second = session.scalar(select(Annotation).where(Annotation.quote_id == quotes[1].id))
@@ -273,8 +254,6 @@ def test_full_review_keeps_existing_scenes_and_covers_each_scene(
         with factory() as session:
             assert len(list(session.scalars(select(Scene)))) == 2
             assert {a.quote_id: a.scene_id for a in session.scalars(select(Annotation))} == scene_ids
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("pause", [False, True])
@@ -285,25 +264,24 @@ def test_full_review_budget_and_pause_keep_results_and_resume_remaining_rounds(
     job = _create_job(fake_provider_client, book_id=data["book_id"],
                       profile_id=_profile(fake_provider_client), key=f"review-stop-{pause}",
                       max_recheck_rounds=2)
-    engine, factory = _factory(migrated_settings)
 
-    class StopAdapter(FakeProviderAdapter):
-        async def generate_labels(self, payload):
-            raw = await super().generate_labels(payload)
-            if len(self.calls) == (2 if pause else 1):
-                with transaction(factory) as session:
-                    row = session.get(Job, job["id"])
-                    if pause:
-                        row.state = JobState.PAUSING
-                    else:
-                        budget = json.loads(row.budget_json)
-                        budget["max_input_tokens"] = 1
-                        row.budget_json = json.dumps(budget)
-            return raw
+    with session_scope(migrated_settings) as factory:
+        class StopAdapter(FakeProviderAdapter):
+            async def generate_labels(self, payload):
+                raw = await super().generate_labels(payload)
+                if len(self.calls) == (2 if pause else 1):
+                    with transaction(factory) as session:
+                        row = session.get(Job, job["id"])
+                        if pause:
+                            row.state = JobState.PAUSING
+                        else:
+                            budget = json.loads(row.budget_json)
+                            budget["max_input_tokens"] = 1
+                            row.budget_json = json.dumps(budget)
+                return raw
 
-    adapter = StopAdapter(usage={"input_tokens": 10, "output_tokens": 10,
-                                "total_tokens": 20, "unknown": False})
-    try:
+        adapter = StopAdapter(usage={"input_tokens": 10, "output_tokens": 10,
+                                    "total_tokens": 20, "unknown": False})
         outcome = run_job(factory, migrated_settings, job_id=job["id"],
                           adapter_factory=lambda job, snapshot: adapter)
         assert outcome.state is (JobState.PAUSED if pause else JobState.COMPLETED)
@@ -323,13 +301,10 @@ def test_full_review_budget_and_pause_keep_results_and_resume_remaining_rounds(
                               adapter_factory=lambda job, snapshot: adapter)
             assert resumed.state is JobState.COMPLETED
             assert len(adapter.calls) == 3
-    finally:
-        engine.dispose()
 
 
 def _run(settings: Settings, job_id: str, factory_fn, policy=None) -> object:  # noqa: ANN001, ANN202
-    engine, factory = _factory(settings)
-    try:
+    with session_scope(settings) as factory:
         return run_job(
             factory,
             settings,
@@ -337,29 +312,23 @@ def _run(settings: Settings, job_id: str, factory_fn, policy=None) -> object:  #
             adapter_factory=factory_fn,
             policy=policy,
         )
-    finally:
-        engine.dispose()
 
 
 def _rows(settings: Settings, job_id: str) -> tuple[list, list, dict]:  # noqa: ANN202
     """读回推理尝试、计划窗口与任务进度（只读，用于证明「每次尝试都留痕」）。"""
 
-    engine, factory = _factory(settings)
-    try:
-        with transaction(factory) as session:
-            runs = list(
-                session.execute(
-                    select(InferenceRun).where(InferenceRun.job_id == job_id)
-                ).scalars()
-            )
-            windows = list(
-                session.execute(select(JobWindow).where(JobWindow.job_id == job_id)).scalars()
-            )
-            row = session.get(Job, job_id)
-            assert row is not None
-            progress = json.loads(row.progress_json or "{}")
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, transaction(factory) as session:
+        runs = list(
+            session.execute(
+                select(InferenceRun).where(InferenceRun.job_id == job_id)
+            ).scalars()
+        )
+        windows = list(
+            session.execute(select(JobWindow).where(JobWindow.job_id == job_id)).scalars()
+        )
+        row = session.get(Job, job_id)
+        assert row is not None
+        progress = json.loads(row.progress_json or "{}")
     return runs, windows, progress
 
 
@@ -375,8 +344,7 @@ def test_job_budget_enables_recheck_without_context_2(
         key="k-budget-recheck",
     )
 
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             row = session.get(Job, job["id"])
             assert row is not None
@@ -390,8 +358,6 @@ def test_job_budget_enables_recheck_without_context_2(
             job_id=job["id"],
             adapter_factory=lambda job, snapshot: adapter,
         )
-    finally:
-        engine.dispose()
 
     assert outcome.state is JobState.COMPLETED
     assert outcome.recheck_windows == 1
@@ -408,8 +374,7 @@ def test_explicit_recheck_limit_overrides_context_policy_default(
     job = _create_job(fake_provider_client, book_id=data["book_id"],
                       profile_id=_profile(fake_provider_client), key=f"limited-recheck-{limit}",
                       range_payload={"start_cp": 0, "end_cp": len(SAMPLE), "context_policy": "context-2"})
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             row = session.get(Job, job["id"])
             row.budget_json = json.dumps({"max_input_tokens": 200_000, "max_rechecks": limit})
@@ -419,8 +384,6 @@ def test_explicit_recheck_limit_overrides_context_policy_default(
         assert outcome.state is JobState.COMPLETED
         assert outcome.recheck_targets == limit
         assert len(adapter.calls) == (2 if limit else 1)
-    finally:
-        engine.dispose()
 
 
 def test_invalid_recheck_keeps_first_annotations_and_completed_window(
@@ -447,16 +410,12 @@ def test_invalid_recheck_keeps_first_annotations_and_completed_window(
     assert [run.state for run in runs] == [InferenceRunState.SUCCEEDED, InferenceRunState.FAILED,
                                         InferenceRunState.FAILED]
     assert windows[0].state is JobState.COMPLETED
-    engine, factory = _factory(migrated_settings)
-    try:
-        with factory() as session:
-            annotations = list(session.execute(select(Annotation)).scalars())
-            assert len(annotations) == 2
-            history = list(session.execute(select(AnnotationHistory)).scalars())
-            assert history == []  # Invalid recheck did not replace or revise either first result.
-            assert all(annotation.version == 1 for annotation in annotations)
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, factory() as session:
+        annotations = list(session.execute(select(Annotation)).scalars())
+        assert len(annotations) == 2
+        history = list(session.execute(select(AnnotationHistory)).scalars())
+        assert history == []  # Invalid recheck did not replace or revise either first result.
+        assert all(annotation.version == 1 for annotation in annotations)
 
 
 def test_context_2_rechecks_unresolved_targets_and_restores_evidence(
@@ -538,12 +497,11 @@ def test_strong_routing_uses_configured_profile_and_records_it(
     runs, _windows, progress = _rows(migrated_settings, job["id"])
     snapshot_models = {json.loads(run.profile_snapshot_json).get("model") for run in runs}
 
-    engine, session_factory = _factory(migrated_settings)
-    try:
-        with transaction(session_factory) as session:
-            summary = usage_summary(session, data["book_id"])
-    finally:
-        engine.dispose()
+    with (
+        session_scope(migrated_settings) as session_factory,
+        transaction(session_factory) as session,
+    ):
+        summary = usage_summary(session, data["book_id"])
 
     assert outcome.state is JobState.COMPLETED
     assert outcome.strong_windows == 1

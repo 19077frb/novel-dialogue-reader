@@ -16,7 +16,7 @@ vi.mock('../src/api/applicationRestart', async importOriginal => ({
   readRestartHealth: vi.fn(), waitForApplicationRestart: vi.fn(), openRestartedSettings: vi.fn(),
 }))
 
-vi.mock('../src/api/profiles', () => ({ fetchProfiles: vi.fn(), profileKeys: { profiles: () => ['profiles'] } }))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 vi.mock('../src/api/applicationSettings', () => ({ fetchApplicationSettings: vi.fn(), saveApplicationSettings: vi.fn(), saveAndRestartApplication: vi.fn(), applicationSettingsKey: ['application-settings'] }))
 const categories = [
   ['阅读显示', 'reading-settings'], ['人物资料', 'character-settings'],

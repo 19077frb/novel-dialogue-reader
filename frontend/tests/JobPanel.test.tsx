@@ -6,10 +6,11 @@ import * as booksApi from '../src/api/books'
 import * as jobsApi from '../src/api/jobs'
 import type { JobDetailOut, JobRecoveryOut } from '../src/api/types'
 import { JobPanel } from '../src/components/JobPanel'
+import { jobFixture } from './fixtures'
 import { renderWithProviders } from './helpers'
 
-vi.mock('../src/api/books', () => ({
-  queryKeys: { job: (id: string) => ['job', id] },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchJob: vi.fn(),
 }))
 
@@ -21,26 +22,17 @@ vi.mock('../src/api/jobs', () => ({
   reconcileJob: vi.fn(),
 }))
 
-const JOB = {
-  id: 'j1',
-  kind: 'INFERENCE',
+const JOB = jobFixture({
   purpose: 'process',
   state: 'NEEDS_RECONCILIATION',
-  book_id: 'b1',
-  book_version_id: 'v1',
   progress: { stage: 'reconcile', retry_in_seconds: 4 },
-  checkpoint: null,
   last_error: 'PROVIDER_TIMEOUT: 超时',
-  windows: [],
   remaining_windows: 1,
   windows_total: 3,
   calls: 3,
   cached_windows: 1,
   unknown_usage_runs: 2,
-  usage: {},
-  created_at: '2026-09-28T00:00:00+00:00',
-  updated_at: '2026-09-28T00:00:00+00:00',
-} as unknown as JobDetailOut
+})
 
 const RECOVERY = {
   job_id: 'j1',
@@ -126,12 +118,10 @@ describe('JobPanel', () => {
     expect(screen.getByLabelText('处理结果提示')).not.toHaveTextContent('42')
   })
   beforeEach(() => {
-    vi.mocked(booksApi.fetchJob).mockReset()
-    vi.mocked(jobsApi.fetchJobRecovery).mockReset()
     vi.mocked(jobsApi.pauseJob).mockReset()
     vi.mocked(jobsApi.reconcileJob).mockReset()
-    vi.mocked(booksApi.fetchJob).mockResolvedValue(JOB)
-    vi.mocked(jobsApi.fetchJobRecovery).mockResolvedValue(RECOVERY)
+    vi.mocked(booksApi.fetchJob).mockReset().mockResolvedValue(JOB)
+    vi.mocked(jobsApi.fetchJobRecovery).mockReset().mockResolvedValue(RECOVERY)
   })
 
   it('shows retained roster proposal warnings instead of an opaque diagnostic object', async () => {

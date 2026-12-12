@@ -6,69 +6,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session, sessionmaker
 
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import JobState
 from ndr.jobs.scheduler import run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
-from ndr.storage.engine import create_db_engine, create_session_factory
-
-SAMPLE = (
-    "第一章 雨夜\n"
-    "「雨停了。」少女合上伞。\n"
-    "少年没有回答，只是把外套递了过去。\n"
-    "「……谢谢。」她低声说。\n"
-    "「不用谢。」\n"
-    "远处传来钟声，两人都没有再开口。\n"
-    "「明天也来这里吧。」少年忽然说。\n"
-    "「嗯。」少女点了点头。\n"
-    "第二章 名字\n"
-    "「我叫小満。」她抬起头。\n"
-    "「我叫阿透。」少年笑了笑。\n"
-    "「明天见。」\n"
-)
-
-CHAPTER_TWO_CP = SAMPLE.index("第二章 名字")
-
-
-def import_sample(client: TestClient, sample: str = SAMPLE, *, filename: str = "sample.txt") -> dict:
-    response = client.post(
-        "/api/books/import",
-        files={"file": (filename, sample.encode("utf-8"), "text/plain")},
-    )
-    assert response.status_code == 202, response.text
-    return response.json()["data"]
-
-
-def create_fake_profile(
-    client: TestClient, *, name: str = "测试提供方", model: str = "fake-model"
-) -> str:
-    response = client.post(
-        "/api/model-profiles",
-        json={
-            "name": name,
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": model,
-            "credential_mode": "none",
-        },
-    )
-    assert response.status_code == 201, response.text
-    return response.json()["data"]["id"]
-
-
-@contextmanager
-def session_scope(settings: Settings) -> Iterator[sessionmaker[Session]]:
-    engine = create_db_engine(settings)
-    try:
-        yield create_session_factory(engine)
-    finally:
-        engine.dispose()
 
 
 def run_deterministic_job(
@@ -130,6 +74,7 @@ def annotations_of(
     assert response.status_code == 200, response.text
     return response.json()["data"]
 
+
 def annotation_state(settings: Settings, quote_id: str) -> dict:
     """当前标注的普通 dict（脱离 session 后仍可断言）。"""
 
@@ -138,7 +83,7 @@ def annotation_state(settings: Settings, quote_id: str) -> dict:
     from ndr.storage.models import Annotation
     from ndr.storage.transactions import transaction
 
-    with session_scope(settings) as factory, transaction(factory) as session:  # type: Session
+    with session_scope(settings) as factory, transaction(factory) as session:
         row = session.execute(
             select(Annotation).where(Annotation.quote_id == quote_id)
         ).scalar_one()

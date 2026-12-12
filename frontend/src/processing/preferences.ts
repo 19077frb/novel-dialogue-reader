@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { InferenceOptions } from '../api/types'
-import type { DialogueStrategy } from '../api/jobs'
+import { normalizeStrategy, type DialogueStrategy } from './dialogueStrategy'
 import { getGeneralSettings, subscribeGeneralSettings } from '../settings/preferences'
 
 export const PROCESSING_PREFERENCES_KEY = 'ndr:processing-preferences:v1'
@@ -40,7 +40,7 @@ function normalize(value: Partial<ProcessingPreferences>): ProcessingPreferences
     rosterRepairEnabled: value.rosterRepairEnabled === true,
     maxRosterRepairs: typeof value.maxRosterRepairs === 'number' && Number.isSafeInteger(value.maxRosterRepairs)
       && value.maxRosterRepairs >= 0 ? Math.min(5, value.maxRosterRepairs) : 1,
-    dialogueStrategy: ['complete', 'complete-review', 'complete-blocks', 'complete-blocks-review', 'complete-blocks-isolated', 'complete-blocks-isolated-review', 'complete-blocks-isolated-feedback-review'].includes(value.dialogueStrategy ?? '') ? value.dialogueStrategy! : 'legacy',
+    dialogueStrategy: normalizeStrategy(value.dialogueStrategy),
     profileId: typeof value.profileId === 'string' ? value.profileId : '',
     concurrency: Math.min(16, positive(value.concurrency) ?? 2),
     maxRecheckRounds: typeof value.maxRecheckRounds === 'number' && Number.isSafeInteger(value.maxRecheckRounds)

@@ -37,7 +37,7 @@ export function AutomaticProcessing({ bookId, bookVersionId, chapterId }: { book
     <p className="hint">处理当前章及后 {settings.lookAheadChapters} 章；切换章节时自动补充队列，空闲位置会接续处理。已完成章节直接复用结果。<Link className="ndr-button" to="/settings/general#automatic-settings">调整设置</Link></p>
     {!preferences.profileId && <p className="hint">请先在通用设置中选择模型。</p>}
     {preferences.profileId && profiles.isSuccess && !profiles.data.some(profile => profile.id === preferences.profileId) && <p className="status-error">所选模型配置已不可用，请到通用设置重新选择。</p>}
-    {profiles.isError && <ReadErrorNotice label="模型配置读取失败" error={profiles.error} retrying={profiles.isFetching} onRetry={() => void profiles.refetch()} />}
+    {profiles.isError && <ReadErrorNotice label="模型配置读取失败" query={profiles} />}
     <p role="status">{message || '等待空闲任务位置…'}</p>
     <OperationTimer startedAt={progress.startedAt} finishedAt={progress.finishedAt}
       completed={progress.tasks.filter(task => task.state === 'completed').length} total={progress.tasks.length} />

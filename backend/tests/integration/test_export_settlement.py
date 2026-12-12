@@ -12,7 +12,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from fixtures.corrections import create_fake_profile, import_sample, run_deterministic_job
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.corrections import run_deterministic_job
 from ndr.app import create_app
 from ndr.domain.enums import JobState
 from ndr.exports import service, settlement, snapshot

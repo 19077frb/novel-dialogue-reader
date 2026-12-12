@@ -8,11 +8,8 @@ import type { ConnectionTestOut, ModelProfileOut, ProtocolCapabilitiesOut } from
 import ModelSettingsPage from '../src/pages/ModelSettingsPage'
 import { renderWithProviders } from './helpers'
 
-vi.mock('../src/api/profiles', () => ({
-  profileKeys: {
-    profiles: () => ['model-profiles'],
-    protocols: () => ['model-profiles', 'protocols'],
-  },
+vi.mock(import('../src/api/profiles'), async original => ({
+  profileKeys: (await original()).profileKeys,
   fetchProfiles: vi.fn(),
   fetchProtocols: vi.fn(),
   createProfile: vi.fn(),
@@ -107,18 +104,16 @@ const TEST_SUCCESS: ConnectionTestOut = {
   usage: null, usage_unknown: true, error_code: null, run_id: 'run-view-switch',
 }
 
-describe('ModelSettingsPage', () => {
-  beforeEach(() => {
-    vi.mocked(profilesApi.fetchProfiles).mockReset()
-    vi.mocked(profilesApi.fetchProtocols).mockReset()
-    vi.mocked(profilesApi.createProfile).mockReset()
-    vi.mocked(profilesApi.updateProfile).mockReset()
-    vi.mocked(profilesApi.testConnection).mockReset()
-    vi.mocked(profilesApi.deleteProfile).mockReset()
-    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([])
-    vi.mocked(profilesApi.fetchProtocols).mockResolvedValue(PROTOCOLS)
-  })
+beforeEach(() => {
+  vi.mocked(profilesApi.createProfile).mockReset()
+  vi.mocked(profilesApi.updateProfile).mockReset()
+  vi.mocked(profilesApi.testConnection).mockReset()
+  vi.mocked(profilesApi.deleteProfile).mockReset()
+  vi.mocked(profilesApi.fetchProfiles).mockReset().mockResolvedValue([])
+  vi.mocked(profilesApi.fetchProtocols).mockReset().mockResolvedValue(PROTOCOLS)
+})
 
+describe('ModelSettingsPage', () => {
   it('新增和编辑配置都标示必填字段，不将密钥或参数标为必填', async () => {
     vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([profile()])
     renderWithProviders(<ModelSettingsPage />)
@@ -578,16 +573,6 @@ describe('ModelSettingsPage', () => {
 })
 
 describe('ModelSettingsPage / 连接测试', () => {
-  beforeEach(() => {
-    vi.mocked(profilesApi.fetchProfiles).mockReset()
-    vi.mocked(profilesApi.fetchProtocols).mockReset()
-    vi.mocked(profilesApi.createProfile).mockReset()
-    vi.mocked(profilesApi.updateProfile).mockReset()
-    vi.mocked(profilesApi.testConnection).mockReset()
-    vi.mocked(profilesApi.deleteProfile).mockReset()
-    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([])
-    vi.mocked(profilesApi.fetchProtocols).mockResolvedValue(PROTOCOLS)
-  })
   it('测试已保存配置：显示成功、用量未知与“未评估效果”说明', async () => {
     vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([profile()])
     vi.mocked(profilesApi.testConnection).mockResolvedValue({

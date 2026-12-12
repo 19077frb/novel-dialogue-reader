@@ -14,16 +14,16 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import Settings
 from ..corrections.review import build_quote_detail as _build_quote_detail
 from ..domain.common import CursorPage, DataEnvelope
 from ..domain.enums import (
     JobKind,
     JobState,
     QuoteNormalizationSource,
-    QuoteNormalizationStatus,
 )
 from ..domain.quotes import (
     GapOut,
@@ -38,8 +38,10 @@ from ..domain.quotes import (
 from ..ingest.query import active_book_version_or_409, load_canonical_text
 from ..quotes.normalization import detect_auto_close_suggestions, upsert_suggestions
 from ..quotes.service import (
+    ScanOutcome,
     list_gaps,
     list_quotes,
+    load_active_close_points,
     locate,
     scan_and_store,
 )
@@ -138,60 +140,41 @@ def scan_quotes_route(
     with transaction(factory) as session:
         book, version = active_book_version_or_409(session, book_id)
         outcome = scan_and_store(session, settings, version)
-        job = Job(
-            kind=JobKind.RECOMPUTE,
-            purpose=None,
-            book_id=book.id,
-            book_version_id=version.id,
-            state=JobState.COMPLETED,
-            range_json="{}",
-            progress_json=json.dumps(
-                {
-                    "stage": "completed",
-                    "scanner_version": outcome.scanner_version,
-                    "quotes": outcome.quotes,
-                    "gaps": outcome.gaps,
-                },
-                ensure_ascii=False,
-            ),
-        )
-        session.add(job)
-        session.flush()
-        payload = ScanResultOut(
-            book_id=book.id,
-            book_version_id=version.id,
-            job_id=job.id,
-            scanner_version=outcome.scanner_version,
-            quote_count=outcome.quotes,
-            top_level_quote_count=outcome.top_level_quotes,
-            gap_count=outcome.gaps,
-            warnings=list(outcome.warnings),
-            stats=outcome.stats,
-        )
+        payload = _record_scan(session, book.id, version.id, outcome)
     return DataEnvelope(data=payload, request_id=current_request_id(request))
 
 
-def _normalization_out(row: QuoteNormalization) -> QuoteNormalizationOut:
-    return QuoteNormalizationOut(
-        id=row.id,
-        book_version_id=row.book_version_id,
-        opening_cp=row.opening_cp,
-        close_cp=row.close_cp,
-        replacement=row.replacement,
-        source=row.source,
-        status=row.status,
-        original_text=row.original_text,
-        normalized_text=row.normalized_text,
-        reason=row.reason,
-        version=row.version,
+def _record_scan(
+    session: Session,
+    book_id: str,
+    version_id: str,
+    outcome: ScanOutcome,
+    *,
+    normalized: bool = False,
+) -> ScanResultOut:
+    """保留普通重扫和引号修复的不同任务来源。"""
+    progress = {
+        "stage": "completed",
+        **({"reason": "quote_normalization"} if normalized else {}),
+        "scanner_version": outcome.scanner_version,
+        "quotes": outcome.quotes,
+        "gaps": outcome.gaps,
+    }
+    job = Job(
+        kind=JobKind.RECOMPUTE,
+        purpose=None,
+        book_id=book_id,
+        book_version_id=version_id,
+        state=JobState.COMPLETED,
+        range_json="{}",
+        progress_json=json.dumps(progress, ensure_ascii=False),
     )
-
-
-def _scan_payload(book, version, job_id: str, outcome) -> ScanResultOut:  # noqa: ANN001 - internal models
+    session.add(job)
+    session.flush()
     return ScanResultOut(
-        book_id=book.id,
-        book_version_id=version.id,
-        job_id=job_id,
+        book_id=book_id,
+        book_version_id=version_id,
+        job_id=job.id,
         scanner_version=outcome.scanner_version,
         quote_count=outcome.quotes,
         top_level_quote_count=outcome.top_level_quotes,
@@ -201,38 +184,25 @@ def _scan_payload(book, version, job_id: str, outcome) -> ScanResultOut:  # noqa
     )
 
 
-def _record_scan_job(session, book, version, outcome) -> Job:  # noqa: ANN001 - internal models
-    job = Job(
-        kind=JobKind.RECOMPUTE,
-        purpose=None,
-        book_id=book.id,
-        book_version_id=version.id,
-        state=JobState.COMPLETED,
-        range_json="{}",
-        progress_json=json.dumps(
-            {
-                "stage": "completed",
-                "reason": "quote_normalization",
-                "scanner_version": outcome.scanner_version,
-                "quotes": outcome.quotes,
-                "gaps": outcome.gaps,
-            },
-            ensure_ascii=False,
-        ),
+def _rescan_after_normalization(
+    session: Session,
+    settings: Settings,
+    book_id: str,
+    version: BookVersion,
+    text: str,
+    *,
+    created: int = 0,
+) -> QuoteNormalizationRefreshOut:
+    points = load_active_close_points(session, version.id)
+    outcome = scan_and_store(
+        session, settings, version, canonical_text=text, auto_close_points=points
     )
-    session.add(job)
-    session.flush()
-    return job
-
-
-def _active_normalization_count(session: Session, version_id: str) -> int:
-    return int(
-        session.execute(
-            select(func.count(QuoteNormalization.id)).where(
-                QuoteNormalization.book_version_id == version_id,
-                QuoteNormalization.status == QuoteNormalizationStatus.ACTIVE,
-            )
-        ).scalar_one()
+    return QuoteNormalizationRefreshOut(
+        book_id=book_id,
+        book_version_id=version.id,
+        created=created,
+        active=len(points),
+        scan=_record_scan(session, book_id, version.id, outcome, normalized=True),
     )
 
 
@@ -253,7 +223,7 @@ def list_quote_normalizations_route(
         .order_by(QuoteNormalization.opening_cp)
     ).scalars()
     return DataEnvelope(
-        data=[_normalization_out(row) for row in rows],
+        data=[QuoteNormalizationOut.model_validate(row, from_attributes=True) for row in rows],
         request_id=current_request_id(request),
     )
 
@@ -278,14 +248,8 @@ def refresh_quote_normalizations_route(
             version.id,
             detect_auto_close_suggestions(text),
         )
-        outcome = scan_and_store(session, settings, version)
-        job = _record_scan_job(session, book, version, outcome)
-        payload = QuoteNormalizationRefreshOut(
-            book_id=book.id,
-            book_version_id=version.id,
-            created=created,
-            active=_active_normalization_count(session, version.id),
-            scan=_scan_payload(book, version, job.id, outcome),
+        payload = _rescan_after_normalization(
+            session, settings, book.id, version, text, created=created
         )
     return DataEnvelope(data=payload, request_id=current_request_id(request))
 
@@ -338,15 +302,7 @@ def update_quote_normalization_route(
         row.version += 1
         session.flush()
 
-        outcome = scan_and_store(session, settings, version)
-        job = _record_scan_job(session, book, version, outcome)
-        payload_out = QuoteNormalizationRefreshOut(
-            book_id=book.id,
-            book_version_id=version.id,
-            created=0,
-            active=_active_normalization_count(session, version.id),
-            scan=_scan_payload(book, version, job.id, outcome),
-        )
+        payload_out = _rescan_after_normalization(session, settings, book.id, version, text)
     return DataEnvelope(data=payload_out, request_id=current_request_id(request))
 
 

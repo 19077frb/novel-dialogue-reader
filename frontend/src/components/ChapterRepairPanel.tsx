@@ -36,8 +36,8 @@ export function ChapterRepairPanel({ bookId, bookVersionId }: { bookId: string; 
     <h3>章节名与边界修复</h3>
     <p className="hint">导入时已自动检查并修复明显的正文式标题与相邻重复标题。可直接检查结果、改名，或将误识别的章节并入上一章。已有人物名单或标注的章节只能改名。</p>
     <button title={busy ? '正在保存章节修复，请等待完成。' : suggestions.isFetching ? '正在检查章节，请等待读取完成。' : undefined} disabled={busy || suggestions.isFetching} onClick={() => { void suggestions.refetch(); void chapters.refetch() }}>重新检查章节</button>
-    {chapters.isError && <ReadErrorNotice label="目录读取失败" error={chapters.error} retrying={chapters.isFetching} onRetry={() => void chapters.refetch()} />}
-    {suggestions.isError && <ReadErrorNotice label="章节建议读取失败" error={suggestions.error} retrying={suggestions.isFetching} onRetry={() => void suggestions.refetch()} />}
+    {chapters.isError && <ReadErrorNotice label="目录读取失败" query={chapters} />}
+    {suggestions.isError && <ReadErrorNotice label="章节建议读取失败" query={suggestions} />}
     {chapters.isPending && <p className="hint">正在读取目录…</p>}
     {notice && <p role="status">{notice}</p>}{error && <p className="status-error" role="alert">{error}</p>}
     {(chapters.data ?? []).map((chapter, index) => {

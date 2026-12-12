@@ -7,9 +7,9 @@ import PreprocessingPage from '../src/pages/PreprocessingPage'
 import { moveClosingPoint } from '../src/components/QuoteNormalizationPanel'
 import { renderRoute } from './helpers'
 
-vi.mock('../src/api/books', () => ({
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchBook: vi.fn(), fetchChapters: vi.fn(), fetchChapterRepairs: vi.fn(), repairChapters: vi.fn(), fetchQuoteNormalizations: vi.fn(), refreshQuoteNormalizations: vi.fn(), updateQuoteNormalization: vi.fn(),
-  queryKeys: { book: (id: string) => ['book', id], chapters: (id: string) => ['chapters', id], quoteNormalizations: (id: string) => ['quote-normalizations', id] },
 }))
 beforeEach(() => {
   vi.resetAllMocks()

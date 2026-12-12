@@ -2,6 +2,7 @@
 
 from sqlalchemy import select
 
+from fixtures.api import import_sample
 from ndr.characters.facts import (
     CharacterIdentityFact,
     OriginalIdentitySnapshot,
@@ -18,16 +19,7 @@ def test_sourced_facts_survive_session_reload_with_distinct_reveal_positions(
     migrated_client, migrated_settings
 ):
     client = migrated_client
-    imported = client.post(
-        "/api/books/import",
-        files={
-            "file": (
-                "facts.txt",
-                "第一章\n路人说：「你好。」\n后来得知他叫林舟，别名小舟。".encode(),
-                "text/plain",
-            ),
-        },
-    ).json()["data"]
+    imported = import_sample(client, "第一章\n路人说：「你好。」\n后来得知他叫林舟，别名小舟。", filename="facts.txt")
     with transaction(client.app.state.session_factory) as session:
         version = session.get(BookVersion, imported["book_version_id"])
         text = load_canonical_text(migrated_settings, version)

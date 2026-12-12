@@ -4,6 +4,7 @@ import json
 
 from fastapi.testclient import TestClient
 
+from fixtures.api import import_sample
 from ndr.config import Settings
 from ndr.domain.enums import CredentialMode
 from ndr.jobs.service import profile_snapshot
@@ -54,10 +55,7 @@ def test_roster_and_dialogue_freeze_options_without_changing_profile(
     fake_provider_client: TestClient, migrated_settings: Settings
 ) -> None:
     client = fake_provider_client
-    imported = client.post(
-        "/api/books/import",
-        files={"file": ("example.txt", "第一章\n「你好。」".encode(), "text/plain")},
-    ).json()["data"]
+    imported = import_sample(client, "第一章\n「你好。」", filename="example.txt")
     book_id = imported["book_id"]
     chapter = client.get(f"/api/books/{book_id}/chapters").json()["data"][0]
     original_params = {

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 from sqlalchemy import event
+from sqlalchemy.orm import Session, sessionmaker
 
 from ndr.config import Settings
+from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.migrate import run_migrations
 
 
@@ -25,6 +28,15 @@ def initialize_test_database(settings: Settings, template: Path) -> None:
         closing(sqlite3.connect(settings.database_path)) as destination,
     ):
         source.backup(destination)
+
+
+@contextmanager
+def session_scope(settings: Settings) -> Iterator[sessionmaker[Session]]:
+    engine = create_db_engine(settings)
+    try:
+        yield create_session_factory(engine)
+    finally:
+        engine.dispose()
 
 
 @contextmanager

@@ -6,6 +6,8 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import delete, select
 
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.domain.enums import (
     AnnotationSource,
     AnnotationStatus,
@@ -14,13 +16,11 @@ from ndr.domain.enums import (
     QuoteKind,
 )
 from ndr.jobs.scheduler import reconcile_job, run_job
-from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.llm.errors import ProviderError, ProviderErrorKind
-from ndr.llm.expression_review import ADJUDICATION_VERSION, REVIEW_VERSION
+from ndr.llm.expression_review import ADJUDICATION_VERSION
 from ndr.storage.models import (
     Annotation,
     BookCharacter,
-    BookVersion,
     InferenceRun,
     Job,
     JobWindow,
@@ -30,81 +30,6 @@ from ndr.storage.models import (
     SpeakerGroup,
 )
 from ndr.storage.transactions import transaction
-
-
-def prepare(
-    client,
-    *,
-    all_quotes=False,
-    auxiliary=False,
-    identity_feedback=False,
-    text=None,
-    context_policy=None,
-):
-    text = text or "第一章\n林舟说：「早上好。」\n许晴答：「你好。」\n顾宁点头。"
-    data = client.post(
-        "/api/books/import", files={"file": ("stages.txt", text.encode(), "text/plain")}
-    ).json()["data"]
-    profile = client.post(
-        "/api/model-profiles",
-        json={
-            "name": "stages",
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": "fake",
-            "credential_mode": "none",
-        },
-    ).json()["data"]
-    factory = client.app.state.session_factory
-    with transaction(factory) as session:
-        version = session.get(BookVersion, data["book_version_id"])
-        for name in ("林舟", "许晴", "顾宁"):
-            session.add(
-                BookCharacter(
-                    book_version_id=version.id,
-                    canonical_name=name,
-                    source="USER",
-                    user_confirmed=True,
-                )
-            )
-        cutoff = session.scalar(select(Quote).order_by(Quote.start_cp)).end_cp
-        if all_quotes:
-            cutoff = session.scalar(select(Quote).order_by(Quote.start_cp.desc())).end_cp
-
-    def create(key):
-        response = client.post(
-            "/api/jobs",
-            json={
-                "book_id": data["book_id"],
-                "profile_id": profile["id"],
-                "mode": "process",
-                "range": {
-                    "start_cp": 0,
-                    "end_cp": cutoff,
-                    "output_protocol": "expression-production-1",
-                    "review_protocol": REVIEW_VERSION,
-                    **({"context_policy": context_policy} if context_policy is not None else {}),
-                    **(
-                        {"identity_feedback_protocol": "identity-feedback-1"}
-                        if identity_feedback
-                        else {}
-                    ),
-                    **(
-                        {"auxiliary_protocol": "expression-auxiliary-isolation-1"}
-                        if auxiliary
-                        else {}
-                    ),
-                },
-                "budget": {"max_recheck_rounds": 1, "max_format_retries": 0},
-                "reading_mode": "reread",
-                "idempotency_key": key,
-                "run_now": False,
-            },
-        )
-        assert response.status_code == 202, response.text
-        return response.json()["data"]
-
-    return create, factory
 
 
 def test_format_retry_retains_archived_valid_rows_and_charges_each_call(fake_provider_client):
@@ -126,8 +51,7 @@ def test_format_retry_retains_archived_valid_rows_and_charges_each_call(fake_pro
             return output
 
     adapter = ChangingErrorAdapter(["林舟"])
-    result = run_job(factory, client.app.state.settings, job_id=job["id"],
-                     adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and len(adapter.calls) == 2
     with factory() as session:
         annotations = list(session.scalars(select(Annotation)))
@@ -142,50 +66,6 @@ def test_format_retry_retains_archived_valid_rows_and_charges_each_call(fake_pro
         from ndr.storage.run_archive import decode_archive
 
         assert decode_archive(runs[1].call_archive)["adapter_result"]["labels"][1]["evidence"] == ["UNSENT"]
-
-
-class StageAdapter(FakeProviderAdapter):
-    def __init__(self, owners, *, basis="direct", pause=None, kind="speech"):
-        super().__init__()
-        self.owners, self.basis, self.pause = owners, basis, pause
-        self.kind = kind
-
-    async def generate_labels(self, payload):
-        self.calls.append({"payload": deepcopy(payload)})
-        data = json.loads(payload["messages"][1]["content"])
-        if payload.get("review_stage", "").startswith("review:"):
-            assert "first" not in data and "旧候选" not in json.dumps(
-                payload["messages"], ensure_ascii=False
-            )
-        owner = self.owners[min(len(self.calls) - 1, len(self.owners) - 1)]
-        ref = next(p["id"] for p in data["candidates"] if p["name"] == owner)
-        evidence = next(
-            r["ref"]
-            for r in data["context"]
-            if r["text"].strip() and r["ref"] not in data["targets"]
-        )
-        result = {
-            "labels": [
-                {
-                    "q": q,
-                    "kind": self.kind,
-                    "character": ref,
-                    "basis": self.basis,
-                    "evidence": [evidence],
-                }
-                for q in data["targets"]
-            ],
-            "breaks": [],
-            "_usage": {
-                "input_tokens": 10,
-                "output_tokens": 20,
-                "total_tokens": 30,
-                "unknown": False,
-            },
-        }
-        if self.pause and len(self.calls) == self.pause[0]:
-            self.pause[1]()
-        return result
 
 
 @pytest.mark.parametrize("rounds", [0, 1])
@@ -213,8 +93,7 @@ def test_window_is_running_during_initial_dispatch_and_review(fake_provider_clie
             return await super().generate_labels(payload)
 
     adapter = ObservingAdapter(["林舟", "林舟"])
-    result = run_job(factory, client.app.state.settings, job_id=job["id"],
-                     adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 1 + rounds
     with factory() as session:
@@ -252,9 +131,7 @@ def test_primary_blank_evidence_retry_is_targeted_counted_and_strict(fake_provid
             return result
 
     adapter = BlankEvidenceAdapter(["林舟"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 1 + retries
     if retries:
@@ -293,9 +170,7 @@ def test_final_recovery_survives_refresh_and_valid_retry_resolves_warning(fake_p
             return result
 
     adapter = AlwaysBadOne(["林舟"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED
     assert len(adapter.calls) == 2  # Format correction, no invalid-primary independent review.
     with factory() as session:
@@ -307,16 +182,12 @@ def test_final_recovery_survives_refresh_and_valid_retry_resolves_warning(fake_p
         assert sum(json.loads(run.usage_json)["total_tokens"] for run in runs) == 60
         checkpoint = json.loads(session.get(Job, job["id"]).checkpoint_json)
         assert "校验警告" in str(checkpoint["auxiliary_warnings"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED
     assert len(adapter.calls) == 2
     valid = StageAdapter(["林舟"])
     repair = create("replace-local-warning")
-    result = run_job(
-        factory, client.app.state.settings, job_id=repair["id"], adapter_factory=lambda *_: valid
-    )
+    result = run_with_adapter(client, repair["id"], valid)
     assert result.state is JobState.COMPLETED, result.errors
     with factory() as session:
         assert session.get(ReviewItem, warning_id).queue_status.value == "RESOLVED"
@@ -328,9 +199,7 @@ def test_recovered_candidate_does_not_replace_manually_locked_dialogue(fake_prov
     create, factory = prepare(client, all_quotes=True, context_policy="context-chapter-2")
     seed = create("seed-locked-warning")
     adapter = StageAdapter(["林舟"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=seed["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, seed["id"], adapter)
     assert result.state is JobState.COMPLETED
     with transaction(factory) as session:
         first = session.scalar(select(Annotation).join(Quote).order_by(Quote.start_cp))
@@ -350,9 +219,7 @@ def test_recovered_candidate_does_not_replace_manually_locked_dialogue(fake_prov
             return raw
 
     bad = BadLocked(["许晴"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: bad
-    )
+    result = run_with_adapter(client, job["id"], bad)
     assert result.state is JobState.COMPLETED
     with factory() as session:
         locked = session.scalar(select(Annotation).where(Annotation.quote_id == quote_id))
@@ -375,9 +242,7 @@ def test_actual_job_independent_review_and_evidence_based_third_identity(
     create, factory = prepare(client)
     job = create("formal-chain")
     adapter = StageAdapter(owners)
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == calls
     with factory() as session:
@@ -414,8 +279,7 @@ def test_concurrent_character_updates_do_not_invalidate_sent_identity_profiles(
                                       canonical_name="新人物", source="USER", user_confirmed=True))
 
     adapter = StageAdapter(["林舟", "林舟"], pause=(changed_after_call or 1, change_people))
-    result = run_job(factory, client.app.state.settings, job_id=job["id"],
-                     adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == (1 if changed_after_call == 0 else 2)
     with factory() as session:
@@ -438,8 +302,7 @@ def test_deleted_identity_is_rejected_without_retrying_paid_calls(fake_provider_
             session.delete(person)
 
     adapter = StageAdapter(["林舟", "林舟"], pause=(2, remove_person))
-    result = run_job(factory, client.app.state.settings, job_id=job["id"],
-                     adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.FAILED
     assert len(adapter.calls) == 2
     with factory() as session:
@@ -460,9 +323,7 @@ def test_review_and_cached_replay_keep_independent_owner_and_auxiliary_notice(fa
     adapter = AuxiliaryStageAdapter(["林舟", "林舟"])
     for key in ("auxiliary-first", "auxiliary-cache"):
         job = create(key)
-        outcome = run_job(
-            factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-        )
+        outcome = run_with_adapter(client, job["id"], adapter)
         assert outcome.state is JobState.COMPLETED, client.get(f"/api/jobs/{job['id']}").json()[
             "data"
         ]["last_error"]
@@ -479,9 +340,7 @@ def test_cache_keeps_pending_owner_ceiling_without_new_review_calls(fake_provide
     adapter = StageAdapter(["林舟", "林舟"], basis="style_only")
     for key in ("pending-first", "pending-replay"):
         job = create(key)
-        outcome = run_job(
-            factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-        )
+        outcome = run_with_adapter(client, job["id"], adapter)
         assert outcome.state is JobState.COMPLETED, outcome.errors
         with factory() as session:
             assert session.scalar(select(Annotation)).status is AnnotationStatus.PROVISIONAL
@@ -509,13 +368,11 @@ def test_retained_format_rows_survive_review_pause_without_repeating_calls(fake_
             return output
 
     adapter = ChangingErrorAdapter(["林舟"], pause=(3, pause))
-    first = run_job(factory, client.app.state.settings, job_id=job["id"],
-                    adapter_factory=lambda *_: adapter)
+    first = run_with_adapter(client, job["id"], adapter)
     assert first.state is JobState.PAUSED, first.errors
     with transaction(factory) as session:
         session.get(Job, job["id"]).state = JobState.QUEUED
-    second = run_job(factory, client.app.state.settings, job_id=job["id"],
-                     adapter_factory=lambda *_: adapter)
+    second = run_with_adapter(client, job["id"], adapter)
     assert second.state is JobState.COMPLETED, second.errors
     assert len(adapter.calls) == 3
     with factory() as session:
@@ -536,16 +393,12 @@ def test_pause_after_received_review_resumes_without_repeating_either_call(fake_
             session.get(Job, job["id"]).state = JobState.PAUSING
 
     adapter = StageAdapter(["林舟", "林舟"], pause=(2, pause))
-    first = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    first = run_with_adapter(client, job["id"], adapter)
     assert first.state is JobState.PAUSED
     with transaction(factory) as session:
         assert session.scalar(select(Annotation)) is None
         session.get(Job, job["id"]).state = JobState.QUEUED
-    second = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    second = run_with_adapter(client, job["id"], adapter)
     assert second.state is JobState.COMPLETED, second.errors
     assert len(adapter.calls) == 2
 
@@ -556,9 +409,7 @@ def test_runtime_review_keeps_expression_kind_and_ownership(fake_provider_client
     create, factory = prepare(client)
     job = create("owner-kind")
     adapter = StageAdapter(["林舟", "林舟"], kind=kind)
-    outcome = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    outcome = run_with_adapter(client, job["id"], adapter)
     assert outcome.state is JobState.COMPLETED
     with factory() as session:
         annotation = session.scalar(select(Annotation))
@@ -582,9 +433,7 @@ def test_failed_extra_stage_is_charged_and_preserves_first_candidate(
             return response
 
     adapter = BadStage(["林舟", "许晴", "顾宁"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == failure_stage
     with factory() as session:
@@ -609,7 +458,7 @@ def test_manual_owner_locked_during_review_is_not_overwritten(fake_provider_clie
         row.range_json = json.dumps(data)
         row.budget_json = json.dumps({"max_recheck_rounds": 0})
     first = StageAdapter(["林舟"])
-    run_job(factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: first)
+    run_with_adapter(client, job["id"], first)
     second_job = create("manual-review")
 
     def lock():
@@ -619,12 +468,7 @@ def test_manual_owner_locked_during_review_is_not_overwritten(fake_provider_clie
             annotation.source = AnnotationSource.USER
 
     adapter = StageAdapter(["许晴", "许晴"], pause=(2, lock))
-    result = run_job(
-        factory,
-        client.app.state.settings,
-        job_id=second_job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, second_job["id"], adapter)
     assert result.state is JobState.COMPLETED
     with factory() as session:
         annotation = session.scalar(select(Annotation))
@@ -681,9 +525,7 @@ def test_actual_manual_expression_correction_during_review_preserves_entire_answ
             saved.update(annotation_snapshot(session.scalar(select(Annotation))))
 
     adapter = StageAdapter(["许晴", "许晴"], pause=(2, correct), kind="quotation")
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED
     with factory() as session:
         annotation = session.scalar(select(Annotation))
@@ -711,9 +553,7 @@ def test_review_timeout_stops_without_applying_or_automatically_repeating(fake_p
 
     adapter = TimeoutStage(["林舟", "林舟"])
     for _ in range(2):
-        result = run_job(
-            factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-        )
+        result = run_with_adapter(client, job["id"], adapter)
         assert result.state is JobState.NEEDS_RECONCILIATION
     assert len(adapter.calls) == 2
     with factory() as session:
@@ -734,16 +574,12 @@ def test_changed_identity_after_pause_refuses_restore_without_new_call(fake_prov
             session.get(Job, job["id"]).state = JobState.PAUSING
 
     adapter = StageAdapter(["林舟", "林舟"], pause=(2, pause))
-    run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    run_with_adapter(client, job["id"], adapter)
     with transaction(factory) as session:
         person = session.scalar(select(BookCharacter).where(BookCharacter.canonical_name == "林舟"))
         person.canonical_name = "更名后"
         session.get(Job, job["id"]).state = JobState.QUEUED
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.FAILED
     assert len(adapter.calls) == 2
     with factory() as session:
@@ -775,15 +611,11 @@ def test_format_failure_and_corrected_response_are_both_reused_after_pause(fake_
             return result
 
     adapter = RetryStage(["林舟", "林舟", "林舟"], pause=(3, pause))
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.PAUSED
     with transaction(factory) as session:
         session.get(Job, job["id"]).state = JobState.QUEUED
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 3
     assert (
@@ -846,7 +678,7 @@ def test_sparse_adjudication_resume_binds_protocol_and_keeps_real_answers(fake_p
     adapter = SparseAdapter(["林舟", "林舟", "顾宁"], pause=(3, pause))
 
     def run():
-        return run_job(factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter)
+        return run_with_adapter(client, job["id"], adapter)
 
     assert run().state is JobState.PAUSED
     with transaction(factory) as session:
@@ -926,9 +758,7 @@ def test_agreement_challenge_requires_separate_actual_verification(fake_provider
             return result
 
     adapter = ChallengeAdapter(["林舟", "林舟", "顾宁"])
-    outcome = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    outcome = run_with_adapter(client, job["id"], adapter)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert len(adapter.calls) == 4
     with factory() as session:
@@ -950,9 +780,7 @@ def test_corrupt_review_cache_cannot_upgrade_pending_or_trigger_new_calls(fake_p
     create, factory = prepare(client)
     adapter = StageAdapter(["林舟", "林舟"], basis="style_only")
     job = create("corrupt-cache-first")
-    run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    run_with_adapter(client, job["id"], adapter)
     with transaction(factory) as session:
         cache = session.scalar(
             select(ResultCache).where(ResultCache.schema_version == "expr-review-1")
@@ -961,9 +789,7 @@ def test_corrupt_review_cache_cannot_upgrade_pending_or_trigger_new_calls(fake_p
         payload["owner_approvals"] = {}
         cache.result_json = json.dumps(payload)
     replay = create("corrupt-cache-replay")
-    result = run_job(
-        factory, client.app.state.settings, job_id=replay["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, replay["id"], adapter)
     assert result.state is JobState.FAILED
     assert len(adapter.calls) == 2
     with factory() as session:
@@ -981,16 +807,12 @@ def test_review_reference_policy_does_not_reuse_old_review_cache(
         patch.setattr(original_evidence, "REFERENCE_POLICY_VERSION", "old-narration-exclusion")
         old = create("old-reference-policy")
         adapter = StageAdapter(["许晴", "许晴"])
-        result = run_job(
-            factory, client.app.state.settings, job_id=old["id"], adapter_factory=lambda *_: adapter
-        )
+        result = run_with_adapter(client, old["id"], adapter)
         assert result.state is JobState.COMPLETED
         assert len(adapter.calls) == 2
     new = create("new-reference-policy")
     adapter = StageAdapter(["林舟", "林舟"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=new["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, new["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 2
     with factory() as session:
@@ -1012,16 +834,12 @@ def test_explicit_retry_repeats_only_unknown_stage_not_received_primary(fake_pro
             return result
 
     adapter = OnceTimeout(["林舟", "林舟", "林舟"])
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.NEEDS_RECONCILIATION
     with transaction(factory) as session:
         action = reconcile_job(session, session.get(Job, job["id"]), action="retry")
         assert len(action["affected_windows"]) == 1
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 3
     assert adapter.calls[2]["payload"]["review_generation"] == 1

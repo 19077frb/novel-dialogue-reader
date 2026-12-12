@@ -9,7 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import create_fake_profile, run_deterministic_job
+from fixtures.api import create_fake_profile
+from fixtures.corrections import run_deterministic_job
+from fixtures.database import session_scope
 from ndr.api.errors import ApiError
 from ndr.config import Settings
 from ndr.domain.enums import (
@@ -54,9 +56,7 @@ def test_delete_only_selected_book_with_annotations_and_exports(
         migrated_settings, client, book_id=first["book_id"], profile_id=profile,
         key="delete-annotated",
     )
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             quote_id = session.execute(select(Quote.id).where(
                 Quote.book_version_id == first["book_version_id"],
@@ -107,8 +107,6 @@ def test_delete_only_selected_book_with_annotations_and_exports(
         # 删除后重新导入不复用已删除记录。
         again = import_book(client, "第一章\n「你好。」\n「再见。」")
         assert again["book_id"] != first["book_id"]
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("state", [JobState.QUEUED, JobState.RUNNING, JobState.PAUSING])
@@ -116,17 +114,14 @@ def test_delete_rejects_active_tasks(
     migrated_client: TestClient, migrated_settings: Settings, state: JobState,
 ) -> None:
     imported = import_book(migrated_client, "第一章\n「你好。」")
-    engine = create_db_engine(migrated_settings)
-    try:
-        with transaction(create_session_factory(engine)) as session:
+    with session_scope(migrated_settings) as factory:
+        with transaction(factory) as session:
             session.get(Job, imported["job_id"]).state = state
         response = migrated_client.delete(f"/api/books/{imported['book_id']}")
         assert response.status_code == 409
         assert "任务" in response.json()["error"]["message"]
         assert (migrated_settings.data_dir / "books" / imported["book_id"]).exists()
         assert migrated_client.get(f"/api/books/{imported['book_id']}").status_code == 200
-    finally:
-        engine.dispose()
 
 
 def test_delete_missing_book(migrated_client: TestClient) -> None:
@@ -137,24 +132,20 @@ def test_file_move_failure_keeps_book_and_rolls_back_records(
     migrated_client: TestClient, migrated_settings: Settings, monkeypatch,
 ) -> None:
     imported = import_book(migrated_client, "第一章\n「你好。」")
-    engine = create_db_engine(migrated_settings)
-    try:
-        with transaction(create_session_factory(engine)) as session:
-            snapshot = ExportSnapshot(
-                book_id=imported["book_id"], book_version_id=imported["book_version_id"],
-                source_revision="revision", visibility_policy="reread", snapshot_hash="a" * 64,
-            )
-            session.add(snapshot)
-            session.flush()
-            artifact = ExportArtifact(
-                snapshot_id=snapshot.id, format=ExportFormat.HTML,
-                exporter_version="test", fingerprint="b" * 64,
-            )
-            session.add(artifact)
-            session.flush()
-            artifact_id = artifact.id
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        snapshot = ExportSnapshot(
+            book_id=imported["book_id"], book_version_id=imported["book_version_id"],
+            source_revision="revision", visibility_policy="reread", snapshot_hash="a" * 64,
+        )
+        session.add(snapshot)
+        session.flush()
+        artifact = ExportArtifact(
+            snapshot_id=snapshot.id, format=ExportFormat.HTML,
+            exporter_version="test", fingerprint="b" * 64,
+        )
+        session.add(artifact)
+        session.flush()
+        artifact_id = artifact.id
     export_dir = migrated_settings.data_dir / "exports" / artifact_id
     export_dir.mkdir(parents=True)
     original_rename = Path.rename
@@ -264,12 +255,8 @@ def test_cleanup_failure_keeps_success_response_and_logs_residual(
     root = migrated_settings.data_dir
 
     def fail_cleanup(path):
-        engine = create_db_engine(migrated_settings)
-        try:
-            with transaction(create_session_factory(engine)) as session:
-                assert session.get(Book, imported["book_id"]) is None
-        finally:
-            engine.dispose()
+        with session_scope(migrated_settings) as factory, transaction(factory) as session:
+            assert session.get(Book, imported["book_id"]) is None
         assert path.parent == root / "trash"
         raise PermissionError("模拟文件占用")
 
@@ -374,9 +361,7 @@ def test_empty_book_id_cannot_remove_entire_books_directory(
     from ndr.ingest.deletion import delete_book
 
     other = import_book(migrated_client, "第一章\n「正常书籍。」")
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             session.add(Book(id="", title="异常ID夹具", format=BookFormat.TXT, source_sha256="a" * 64))
         with pytest.raises(ApiError, match="书籍文件目录无效"):
@@ -384,5 +369,3 @@ def test_empty_book_id_cannot_remove_entire_books_directory(
         assert (migrated_settings.data_dir / "books" / other["book_id"] / "source.txt").exists()
         with transaction(factory) as session:
             assert session.get(Book, "") is not None
-    finally:
-        engine.dispose()

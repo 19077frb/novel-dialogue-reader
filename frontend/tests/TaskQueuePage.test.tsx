@@ -11,7 +11,7 @@ import { fetchProfiles } from '../src/api/profiles'
 import * as batch from '../src/components/BatchProcessor'
 
 vi.mock('../src/api/jobs', () => ({ fetchTaskQueue: vi.fn(), fetchRecentJobs: vi.fn() }))
-vi.mock('../src/api/profiles', () => ({ fetchProfiles: vi.fn(), profileKeys: { profiles: () => ['model-profiles'] } }))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 vi.mock('../src/components/JobPanel', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/components/JobPanel')>(),
   JOB_KIND_LABELS: { INFERENCE: '对白归属', CHARACTER_ROSTER: '人物识别' },

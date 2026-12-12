@@ -495,8 +495,7 @@ export default function ModelSettingsPage() {
         data-testid="model-saved-panel" hidden={view !== 'saved'}>
         <p className="hint ndr-model-list-hint">连接测试会请求模型服务，可能产生费用。</p>
         {profiles.isPending && <p className="hint">正在读取配置…</p>}
-        {profiles.isError && <ReadErrorNotice label="模型配置读取失败" error={profiles.error}
-          retrying={profiles.isFetching} onRetry={() => void profiles.refetch()} />}
+        {profiles.isError && <ReadErrorNotice label="模型配置读取失败" query={profiles} />}
         {profiles.isSuccess && profiles.data.length === 0 && (
           <p className="hint" data-testid="profiles-empty">还没有模型配置。在“新建配置”中填写接口信息并保存，即可用于人物识别与对白处理。</p>
         )}

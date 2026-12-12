@@ -5,7 +5,8 @@ import json
 import pytest
 from sqlalchemy import select
 
-from integration.test_expression_pipeline import StageAdapter, prepare
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs import scheduler
 from ndr.jobs.dialogue_lifecycle import acquire, release
@@ -30,8 +31,7 @@ def test_returned_primary_can_resume_without_resending(fake_provider_client, mon
         raise RuntimeError("private novel text must not appear in diagnostics")
 
     monkeypatch.setattr(scheduler, "_apply_payload", broken)
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job_id, adapter)
     assert result.state is JobState.FAILED
     assert len(adapter.calls) == 1
     with factory() as session:
@@ -44,8 +44,7 @@ def test_returned_primary_can_resume_without_resending(fake_provider_client, mon
     monkeypatch.setattr(scheduler, "_apply_payload", accept)
     with transaction(factory) as session:
         session.get(Job, job_id).state = JobState.QUEUED
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job_id, adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 1
     assert result.calls == 0
@@ -61,8 +60,7 @@ def test_adapter_crash_keeps_unknown_without_resending(fake_provider_client):
             raise RuntimeError("transport exited")
 
     adapter = Broken(["林舟"])
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job_id, adapter)
     assert result.state is JobState.NEEDS_RECONCILIATION
     with factory() as session:
         run = session.scalar(select(InferenceRun).where(InferenceRun.job_id == job_id))
@@ -122,8 +120,7 @@ def test_changed_receipt_blocks_dispatch(fake_provider_client, monkeypatch, chan
     adapter = StageAdapter(["林舟"])
     original = scheduler._apply_payload
     monkeypatch.setattr(scheduler, "_apply_payload", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
-    scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                      adapter_factory=lambda *_: adapter)
+    run_with_adapter(client, job_id, adapter)
     with transaction(factory) as session:
         job = session.get(Job, job_id)
         job.state = JobState.QUEUED
@@ -137,8 +134,7 @@ def test_changed_receipt_blocks_dispatch(fake_provider_client, monkeypatch, chan
         else:
             run.call_archive = b"corrupt"
     monkeypatch.setattr(scheduler, "_apply_payload", original)
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                 adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter)
     assert outcome.state is not JobState.COMPLETED
     # One primary and one review already returned before the injected local error.
     assert len(adapter.calls) == 2
@@ -152,7 +148,7 @@ def test_returned_receipt_commit_retries_only_local_write(fake_provider_client, 
     from ndr.storage import run_archive
 
     client = fake_provider_client
-    create, factory = prepare(client)
+    create, _ = prepare(client)
     job_id = create("receipt-busy")["id"]
     adapter = StageAdapter(["林舟"])
     original = run_archive.save_run_archive
@@ -165,8 +161,7 @@ def test_returned_receipt_commit_retries_only_local_write(fake_provider_client, 
         return original(run, request, **kwargs)
 
     monkeypatch.setattr(run_archive, "save_run_archive", busy)
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                 adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert len(locks) == 2
     assert len(adapter.calls) == 2
@@ -178,8 +173,7 @@ def test_startup_preserves_returned_receipt(fake_provider_client, monkeypatch):
     job_id = create("startup-returned")["id"]
     adapter = StageAdapter(["林舟"])
     monkeypatch.setattr(scheduler, "_apply_payload", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
-    scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                      adapter_factory=lambda *_: adapter)
+    run_with_adapter(client, job_id, adapter)
     with transaction(factory) as session:
         session.get(Job, job_id).state = JobState.RUNNING
         runs = list(session.scalars(select(InferenceRun).where(InferenceRun.job_id == job_id)))

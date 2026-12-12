@@ -1,13 +1,13 @@
 import { expect, test } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'original-cover.epub')
+import { fixture } from './books'
+
+const file = fixture('original-cover.epub')
 const title = '雾港来信：沿着海岸寻找春天的旅程'
 
 test('EPUB 封面随导入显示，刷新保留，图片失败回到占位并可恢复', async ({ page }, testInfo) => {
   await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture)
+  await page.setInputFiles('[data-testid=import-file-input]', file)
   await page.getByTestId('import-submit').click()
   await expect(page.getByTestId('import-result')).toContainText('导入完成：EPUB')
 

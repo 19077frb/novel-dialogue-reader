@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import func, select
 
+from fixtures.api import import_sample
 from fixtures.epub_covers import COVER_IMAGE, build_cover_epub
 from ndr.storage.models import Book, BookVersion, Chapter, Resource
 from ndr.storage.transactions import transaction
@@ -33,9 +34,7 @@ def test_cover_is_available_in_detail_list_and_existing_resource_endpoint(migrat
 
 def test_missing_cover_and_txt_return_null(migrated_client):
     missing = import_cover(migrated_client, build_cover_epub(cover_image_id=None))
-    txt = migrated_client.post("/api/books/import", files={
-        "file": ("plain.txt", "第一章\n「你好。」".encode(), "text/plain"),
-    }).json()["data"]
+    txt = import_sample(migrated_client, "第一章\n「你好。」", filename="plain.txt")
     for imported in (missing, txt):
         detail = migrated_client.get(f"/api/books/{imported['book_id']}").json()["data"]
         assert detail["active_version"]["cover_resource_id"] is None

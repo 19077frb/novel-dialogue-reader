@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { BatchProcessor, clearBatchProgress, useBatchAnnotationRevisions, useBatchCatalogRevision, useBatchChapterProgress } from '../src/components/BatchProcessor'
 
@@ -32,10 +33,10 @@ it('keeps completion subscription without rendering the removed task list', () =
     chapterTitle: '第一章', windowLabel: '窗口 1', windowId: 'w1', state: 'queued', error: null }]
   localStorage.setItem(key, JSON.stringify(data))
   const onFinished = vi.fn()
-  render(<BatchProcessor bookId={bookId} bookVersionId="v1" chapters={[]} profiles={[]} onFinished={onFinished} showConfiguration={false}>
-    <p>处理配置内容</p>
-  </BatchProcessor>)
-  expect(screen.getByText('处理配置内容')).toBeVisible()
+  render(<MemoryRouter>
+    <BatchProcessor bookId={bookId} bookVersionId="v1" chapters={[]} profiles={[]} onFinished={onFinished} />
+  </MemoryRouter>)
+  expect(screen.getByTestId('batch-processor')).toBeVisible()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   expect(screen.queryByTestId('batch-progress-panel')).not.toBeInTheDocument()
   data.snapshot.revision = 2

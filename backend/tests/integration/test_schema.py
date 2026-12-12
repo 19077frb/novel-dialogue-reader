@@ -15,6 +15,7 @@ from alembic.config import Config
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import (
     AnnotationSource,
@@ -190,9 +191,7 @@ def test_identity_facts_migration_keeps_old_metadata_without_guessing_reveal_tim
 
 def test_confirmation_origin_migration_does_not_guess_old_human_confirmation(tmp_settings):
     run_migrations(tmp_settings, revision="0016")
-    engine = create_db_engine(tmp_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(tmp_settings) as factory:
         with transaction(factory) as session:
             book = Book(title="迁移测试", format=BookFormat.TXT, source_sha256="a" * 64)
             session.add(book)
@@ -229,8 +228,6 @@ def test_confirmation_origin_migration_does_not_guess_old_human_confirmation(tmp
                 assert character.confirmation_source == key
                 assert character.user_confirmed is (key != "model")
                 assert character.canonical_name == key and character.version == 1
-    finally:
-        engine.dispose()
 
 
 def test_all_foreign_keys_have_leading_indexes(migrated_settings: Settings) -> None:
@@ -336,9 +333,7 @@ def test_processing_state_is_backfilled_once_when_upgrading_from_0009(
     tmp_settings: Settings,
 ) -> None:
     run_migrations(tmp_settings, revision="0009")
-    engine = create_db_engine(tmp_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(tmp_settings) as factory:
         with transaction(factory) as session:
             book = Book(
                 title="旧任务",
@@ -391,8 +386,6 @@ def test_processing_state_is_backfilled_once_when_upgrading_from_0009(
         with transaction(factory) as session:
             assert session.get(Chapter, chapter_id).dialogue_processed is True
             assert session.get(Chapter, chapter_id).processing_status_override is None
-    finally:
-        engine.dispose()
 
 
 def test_foreign_keys_are_enabled(migrated_engine: Engine) -> None:

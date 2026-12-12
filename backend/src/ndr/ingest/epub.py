@@ -847,65 +847,191 @@ def _cover_resource_id(
     return None
 
 
-def _parse_toc_nav(data: bytes) -> list[dict[str, Any]]:
+def _parse_toc_nav(data: bytes, *, ncx: bool = False) -> list[dict[str, Any]]:
+    """NAV 的 li 和 NCX 的 navPoint 采用同一前序编号与祖先标题规则。"""
     entries: list[dict[str, Any]] = []
     try:
         root = ET.fromstring(data)
     except ET.ParseError:
         return entries
-    for nav in root.iter():
-        if _local(nav.tag) != "nav":
-            continue
-        nav_type = nav.get("{http://www.idpf.org/2007/ops}type") or nav.get("type") or ""
-        if nav_type and "toc" not in nav_type.split():
-            continue
 
-        def visit(element: ET.Element, parent_id: str | None = None,
-                  ancestors: tuple[str, ...] = ()) -> None:
-            if _local(element.tag) == "li":
-                anchor = next((c for c in element if _local(c.tag) in {"a", "span"}), None)
-                children = [c for c in element if _local(c.tag) in {"ol", "ul"}]
-                label = collapse_whitespace(_iter_text(anchor)) if anchor is not None else ""
-                node_id = f"toc-{len(entries)}"
-                entries.append({"id": node_id, "parent_id": parent_id, "title": label,
-                                "href": anchor.get("href", "") if anchor is not None else "",
-                                "volume": " · ".join(ancestors),
-                                "parent": "true" if children else "false"})
-                for child in children:
-                    visit(child, node_id, (*ancestors, label) if label else ancestors)
-            else:
-                for child in element:
-                    visit(child, parent_id, ancestors)
-        visit(nav)
-    return entries
-
-
-def _parse_toc_ncx(data: bytes) -> list[dict[str, Any]]:
-    entries: list[dict[str, Any]] = []
-    try:
-        root = ET.fromstring(data)
-    except ET.ParseError:
-        return entries
+    item_tag = "navPoint" if ncx else "li"
+    child_tags = {"navPoint"} if ncx else {"ol", "ul"}
+    label_tags = {"navLabel"} if ncx else {"a", "span"}
 
     def visit(element: ET.Element, parent_id: str | None = None,
               ancestors: tuple[str, ...] = ()) -> None:
-        if _local(element.tag) == "navPoint":
-            label_node = next((c for c in element if _local(c.tag) == "navLabel"), None)
-            content_node = next((c for c in element if _local(c.tag) == "content"), None)
-            label = collapse_whitespace(_iter_text(label_node)) if label_node is not None else ""
-            children = [c for c in element if _local(c.tag) == "navPoint"]
-            node_id = f"toc-{len(entries)}"
-            entries.append({"id": node_id, "parent_id": parent_id, "title": label,
-                            "href": content_node.get("src", "") if content_node is not None else "",
-                            "volume": " · ".join(ancestors),
-                            "parent": "true" if children else "false"})
-            for child in children:
-                visit(child, node_id, (*ancestors, label) if label else ancestors)
-        else:
+        if _local(element.tag) != item_tag:
             for child in element:
                 visit(child, parent_id, ancestors)
-    visit(root)
+            return
+        label_node = next((c for c in element if _local(c.tag) in label_tags), None)
+        label = collapse_whitespace(_iter_text(label_node)) if label_node is not None else ""
+        if ncx:
+            content = next((c for c in element if _local(c.tag) == "content"), None)
+            href = content.get("src", "") if content is not None else ""
+        else:
+            href = label_node.get("href", "") if label_node is not None else ""
+        children = [c for c in element if _local(c.tag) in child_tags]
+        node_id = f"toc-{len(entries)}"
+        entries.append({
+            "id": node_id, "parent_id": parent_id, "title": label, "href": href,
+            "volume": " · ".join(ancestors), "parent": "true" if children else "false",
+        })
+        for child in children:
+            visit(child, node_id, (*ancestors, label) if label else ancestors)
+
+    if ncx:
+        visit(root)
+    else:
+        for nav in root.iter():
+            if _local(nav.tag) != "nav":
+                continue
+            nav_type = nav.get("{http://www.idpf.org/2007/ops}type") or nav.get("type")
+            if not nav_type or "toc" in nav_type.split():
+                visit(nav)
     return entries
+
+
+def _package_target(base_dir: str, href: str) -> tuple[str, str | None] | None:
+    """清单和目录允许声明外部地址，但只解析包内目标。"""
+    try:
+        return _resolve_href(base_dir, href)
+    except EpubError as exc:
+        if exc.code == "EPUB_EXTERNAL_REFERENCE":
+            return None
+        raise
+
+
+def _read_toc(archive: _Archive, manifest: list[_ManifestItem]) -> list[dict[str, Any]]:
+    entries = []
+    for ncx in (False, True):
+        for item in manifest:
+            match = (
+                item.media_type == "application/x-dtbncx+xml" if ncx else "nav" in item.properties
+            )
+            if not item.path or not match:
+                continue
+            base = posixpath.dirname(item.path)
+            for entry in _parse_toc_nav(archive.read(item.path), ncx=ncx):
+                target = _package_target(base, entry["href"]) if entry["href"] else None
+                path, fragment = target or ("", "")
+                entries.append({**entry, "href": path, "fragment": unquote(fragment or "")})
+        if entries:  # EPUB3 nav 有目录时优先，缺失或无效时才尝试 NCX。
+            break
+    return entries
+
+
+def _node_json(block: _RawBlock, start_cp: int) -> str:
+    """正文从 canonical 区间读取，节点只存显示必需的附加属性。"""
+    payload: dict[str, Any] = {}
+    if block.node_type is ContentNodeType.SEPARATOR:
+        payload["separator"] = "hr"
+    elif block.is_image:
+        payload = {
+            "resource_id": block.resource_id,
+            "media_type": block.media_type,
+            "alt": block.image_alt or "",
+        }
+    else:
+        if block.node_type is ContentNodeType.HEADING:
+            payload["level"] = block.level or 1
+        if block.ruby:
+            payload["ruby"] = [
+                {
+                    "start_cp": start_cp + entry["start"],
+                    "end_cp": start_cp + entry["end"],
+                    "base": entry["base"],
+                    "rt": entry["rt"],
+                }
+                for entry in block.ruby
+            ]
+    return json.dumps(payload, ensure_ascii=False) if payload else "{}"
+
+
+def _assemble_spine(
+    documents: list[tuple[str, _Document]],
+    toc_titles: dict[str, str],
+    toc_by_id: dict[str, dict[str, Any]],
+    warnings: list[str],
+) -> tuple[str, list[ParsedChapter], list[ParsedNode], list[ParsedMapping]]:
+    """按阅读顺序一次确定章节、节点和目录位置，映射覆盖到下一文本块起点。"""
+    parts: list[str] = []
+    cursor = 0
+    chapters: list[ParsedChapter] = []
+    nodes: list[ParsedNode] = []
+    text_records: list[tuple[ParsedNode, str, int]] = []
+    for chapter_ordinal, (path, document) in enumerate(documents):
+        chapter_start = cursor
+        first_node = len(nodes)
+        previous_href = None
+        source_cursor = 0
+        for block in document.blocks:
+            source_href = block.source_href or path
+            if source_href != previous_href:
+                source_cursor = 0
+                previous_href = source_href
+            # 图片和分隔线是零长度节点，不插入换行，也不分走正文偏移。
+            structural = block.is_image or block.node_type is ContentNodeType.SEPARATOR
+            if not structural and not block.text:
+                continue
+            text = "" if structural else block.text
+            if text and cursor > 0 and not block.continuation:
+                parts.append("\n")
+                cursor += 1
+                source_cursor += 1
+            for node_id, offset in block.toc_targets:
+                toc_by_id[node_id].update(
+                    target_cp=cursor + (offset if text else 0), chapter_ordinal=chapter_ordinal
+                )
+            if block.is_image and not block.resource_id:
+                if block.image_status == "missing":
+                    warnings.append(f"图片未登记或缺失：{block.missing_src or '(无 src)'}")
+                continue  # external 已在解析时告警。
+
+            ordinal = len(nodes) - first_node
+            node = ParsedNode(
+                chapter_ordinal=chapter_ordinal,
+                node_id=f"n{ordinal:05d}",
+                node_type=block.node_type,
+                ordinal=ordinal,
+                start_cp=cursor,
+                end_cp=cursor + len(text),
+                tree_json=_node_json(block, cursor),
+            )
+            nodes.append(node)
+            if text:
+                parts.append(text)
+                cursor = node.end_cp
+                start = block.source_start_cp
+                text_records.append((node, source_href, source_cursor if start is None else start))
+                source_cursor += len(text)
+
+        chapters.append(ParsedChapter(
+            ordinal=chapter_ordinal,
+            title=document.chapter_title or toc_titles.get(path) or (
+                document.headings[0] if document.headings else None
+            ),
+            start_cp=chapter_start,
+            end_cp=cursor,
+            source_href=path,
+        ))
+
+    mappings = []
+    for index, (node, href, start) in enumerate(text_records):
+        end = text_records[index + 1][0].start_cp if index + 1 < len(text_records) else node.end_cp
+        mappings.append(ParsedMapping(
+            chapter_ordinal=node.chapter_ordinal,
+            node_id=node.node_id,
+            ordinal=index,
+            canonical_start_cp=node.start_cp,
+            canonical_end_cp=end,
+            source_text_start_cp=start,
+            source_text_end_cp=start + (node.end_cp - node.start_cp),
+            synthetic=end > node.end_cp,
+            source_href=href,
+        ))
+    return "".join(parts), chapters, nodes, mappings
 
 
 def parse_epub(
@@ -939,19 +1065,9 @@ def parse_epub(
     metadata, manifest, spine_refs = _parse_opf(archive.read(opf_path))
     by_id = {item.item_id: item for item in manifest}
 
-    def resolve(
-        base_dir: str, href: str, *, allow_external: bool = False
-    ) -> tuple[str, str | None] | None:
-        try:
-            return _resolve_href(base_dir, href)
-        except EpubError as exc:
-            if allow_external and exc.code == "EPUB_EXTERNAL_REFERENCE":
-                return None
-            raise
-
     # manifest 的包内路径
     for item in manifest:
-        resolved = resolve(opf_dir, item.href, allow_external=True)
+        resolved = _package_target(opf_dir, item.href)
         if resolved is None:
             item.external = True
             warnings.append(f"清单项指向包外资源，已忽略：{item.href}")
@@ -997,39 +1113,7 @@ def parse_epub(
             continue
         register_resource(item.path, item.media_type)
 
-    # 目录（TOC）：EPUB3 nav 优先，其次 NCX；与 spine 顺序分离
-    toc_entries: list[dict[str, Any]] = []
-    for item in manifest:
-        if "nav" in item.properties and item.path:
-            nav_dir = posixpath.dirname(item.path)
-            for entry in _parse_toc_nav(archive.read(item.path)):
-                resolved = (resolve(nav_dir, entry["href"], allow_external=True)
-                            if entry["href"] else None)
-                if resolved is None:
-                    toc_entries.append({**entry, "href": "", "fragment": ""})
-                    continue
-                toc_entries.append(
-                    {**entry, "href": resolved[0], "fragment": unquote(resolved[1] or "")}
-                )
-    if not toc_entries:
-        for item in manifest:
-            if item.media_type == "application/x-dtbncx+xml" and item.path:
-                ncx_dir = posixpath.dirname(item.path)
-                for entry in _parse_toc_ncx(archive.read(item.path)):
-                    resolved = (resolve(ncx_dir, entry["href"], allow_external=True)
-                                if entry["href"] else None)
-                    if resolved is None:
-                        toc_entries.append({**entry, "href": "", "fragment": ""})
-                        continue
-                    toc_entries.append(
-                        {
-                            **entry,
-                            "href": resolved[0],
-                            "fragment": unquote(resolved[1] or ""),
-                            "title": entry["title"],
-                        }
-                    )
-
+    toc_entries = _read_toc(archive, manifest)
     toc_titles: dict[str, str] = {}
     for entry in toc_entries:
         if entry["href"]:
@@ -1094,12 +1178,6 @@ def parse_epub(
 
         return _resolve_image
 
-    # 文本装配：块之间插入合成的 "\n"（synthetic=True）
-    canonical_parts: list[str] = []
-    canonical_cursor = 0
-    nodes: list[ParsedNode] = []
-    mappings: list[ParsedMapping] = []
-    chapters: list[ParsedChapter] = []
     spine_documents: list[tuple[str, _Document]] = []
     layout_normalizer = LayoutNormalizer()
     stylesheet_cache: dict[str, bytes] = {}
@@ -1173,170 +1251,9 @@ def parse_epub(
                 warnings.append(f"已将 {merged_count} 个独立插画页并入相邻章节，图片顺序保持不变。")
             spine_documents = grouped
 
-    # 先收集所有文本块，便于计算段间分隔符覆盖范围
-    text_records: list[dict[str, Any]] = []
-    for path, document in spine_documents:
-        chapter_ordinal = len(chapters)
-        chapter_start = canonical_cursor
-        chapter_nodes: list[ParsedNode] = []
-        counter = 0
-        doc_source_cursor = 0
-        previous_source_href = None
-        for block in document.blocks:
-            source_href = block.source_href or path
-            if source_href != previous_source_href:
-                doc_source_cursor = 0
-                previous_source_href = source_href
-            if block.node_type is ContentNodeType.SEPARATOR:
-                for node_id, _offset in block.toc_targets:
-                    toc_by_id[node_id].update(target_cp=canonical_cursor,
-                                              chapter_ordinal=chapter_ordinal)
-                chapter_nodes.append(
-                    ParsedNode(
-                        chapter_ordinal=chapter_ordinal,
-                        node_id=f"n{counter:05d}",
-                        node_type=ContentNodeType.SEPARATOR,
-                        ordinal=counter,
-                        start_cp=canonical_cursor,
-                        end_cp=canonical_cursor,
-                        tree_json=json.dumps({"separator": "hr"}, ensure_ascii=False),
-                    )
-                )
-                counter += 1
-                continue
-            if block.is_image:
-                for node_id, _offset in block.toc_targets:
-                    toc_by_id[node_id].update(target_cp=canonical_cursor,
-                                              chapter_ordinal=chapter_ordinal)
-                if block.resource_id:
-                    payload: dict[str, Any] = {
-                        "resource_id": block.resource_id,
-                        "media_type": block.media_type,
-                        "alt": block.image_alt or "",
-                    }
-                    chapter_nodes.append(
-                        ParsedNode(
-                            chapter_ordinal=chapter_ordinal,
-                            node_id=f"n{counter:05d}",
-                            node_type=ContentNodeType.IMAGE,
-                            ordinal=counter,
-                            start_cp=canonical_cursor,
-                            end_cp=canonical_cursor,
-                            tree_json=json.dumps(payload, ensure_ascii=False),
-                        )
-                    )
-                    counter += 1
-                elif block.image_status == "missing":
-                    warnings.append(
-                        f"图片未登记或缺失：{block.missing_src or '(无 src)'}"
-                    )
-                # external 已在解析时告警，这里不重复。
-                continue
-
-            text = block.text
-            if not text:
-                continue
-            if canonical_cursor > 0 and not block.continuation:
-                canonical_parts.append("\n")
-                canonical_cursor += 1
-                doc_source_cursor += 1
-            start_cp = canonical_cursor
-            for node_id, offset in block.toc_targets:
-                toc_by_id[node_id].update(target_cp=start_cp + offset,
-                                          chapter_ordinal=chapter_ordinal)
-            canonical_parts.append(text)
-            canonical_cursor += len(text)
-            end_cp = canonical_cursor
-
-            payload = {}
-            if block.node_type is ContentNodeType.HEADING:
-                payload["level"] = block.level or 1
-            if block.ruby:
-                payload["ruby"] = [
-                    {
-                        "start_cp": start_cp + entry["start"],
-                        "end_cp": start_cp + entry["end"],
-                        "base": entry["base"],
-                        "rt": entry["rt"],
-                    }
-                    for entry in block.ruby
-                ]
-            node = ParsedNode(
-                chapter_ordinal=chapter_ordinal,
-                node_id=f"n{counter:05d}",
-                node_type=block.node_type,
-                ordinal=counter,
-                start_cp=start_cp,
-                end_cp=end_cp,
-                tree_json=json.dumps(payload, ensure_ascii=False) if payload else "{}",
-            )
-            counter += 1
-            chapter_nodes.append(node)
-            text_records.append(
-                {
-                    "node": node,
-                    "chapter_ordinal": chapter_ordinal,
-                    "source_href": source_href,
-                    "source_start_cp": block.source_start_cp
-                    if block.source_start_cp is not None else doc_source_cursor,
-                    "source_end_cp": (block.source_start_cp
-                                      if block.source_start_cp is not None else doc_source_cursor)
-                    + len(text),
-                }
-            )
-            doc_source_cursor += len(text)
-
-        chapter_end = canonical_cursor
-        chapter_title = document.chapter_title or toc_titles.get(path) or (
-            document.headings[0] if document.headings else None
-        )
-        chapters.append(
-            ParsedChapter(
-                ordinal=chapter_ordinal,
-                title=chapter_title,
-                start_cp=chapter_start,
-                end_cp=chapter_end,
-                source_href=path,
-            )
-        )
-        nodes.extend(chapter_nodes)
-
-    # 章节范围：段的合成换行归属前一个章节
-    for index in range(len(chapters) - 1):
-        chapters[index] = ParsedChapter(
-            ordinal=chapters[index].ordinal,
-            title=chapters[index].title,
-            start_cp=chapters[index].start_cp,
-            end_cp=chapters[index + 1].start_cp,
-            source_href=chapters[index].source_href,
-        )
-
-    # source_map：文本块一条记录，覆盖到下一块起点（合成换行标记 synthetic）
-    chapter_by_ordinal = {chapter.ordinal: chapter for chapter in chapters}
-    for index, record in enumerate(text_records):
-        node: ParsedNode = record["node"]
-        if index + 1 < len(text_records):
-            canonical_end = text_records[index + 1]["node"].start_cp
-            synthetic = canonical_end > node.end_cp
-        else:
-            canonical_end = node.end_cp
-            synthetic = False
-        mappings.append(
-            ParsedMapping(
-                chapter_ordinal=record["chapter_ordinal"],
-                node_id=node.node_id,
-                ordinal=index,
-                canonical_start_cp=node.start_cp,
-                canonical_end_cp=canonical_end,
-                source_text_start_cp=record["source_start_cp"],
-                source_text_end_cp=record["source_end_cp"],
-                synthetic=synthetic,
-                source_href=record["source_href"],
-            )
-        )
-    _ = chapter_by_ordinal
-
-    canonical_text = "".join(canonical_parts)
+    canonical_text, chapters, nodes, mappings = _assemble_spine(
+        spine_documents, toc_titles, toc_by_id, warnings
+    )
     if any(mapping.synthetic for mapping in mappings):
         warnings.append("EPUB 块之间的换行是导入时合成的（source_map 标记为 synthetic）。")
 

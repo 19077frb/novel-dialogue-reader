@@ -5,23 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as booksApi from '../src/api/books'
 import * as profilesApi from '../src/api/profiles'
 import * as reviewApi from '../src/api/review'
-import type { ReviewQueueResponse } from '../src/api/types'
+import type { ReviewItemOut, ReviewQueueResponse } from '../src/api/types'
 import ReviewPage from '../src/pages/ReviewPage'
+import { bookFixture, gapFixture, quoteFixture } from './fixtures'
 import { renderRoute } from './helpers'
 
-vi.mock('../src/api/books', () => ({
-  queryKeys: {
-    book: (id: string) => ['book', id],
-    chapters: (id: string) => ['chapters', id],
-    content: (id: string, chapter: string | null, cursor: string | null) => [
-      'content',
-      id,
-      chapter,
-      cursor,
-    ],
-    quotes: (id: string, chapter: string | null) => ['quotes', id, chapter],
-    job: (id: string) => ['job', id],
-  },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchBook: vi.fn(),
   fetchChapters: vi.fn(),
   fetchQuotes: vi.fn(),
@@ -29,21 +19,10 @@ vi.mock('../src/api/books', () => ({
   fetchQuoteDetail: vi.fn(),
 }))
 
-vi.mock('../src/api/profiles', () => ({
-  profileKeys: { profiles: () => ['model-profiles'], protocols: () => ['protocols'] },
-  fetchProfiles: vi.fn(),
-}))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 
-vi.mock('../src/api/review', () => ({
-  reviewKeys: {
-    queue: (bookId: string, filters: unknown) => ['review-items', bookId, filters],
-    detail: (itemId: string) => ['review-item', itemId],
-    quoteDetail: (quoteId: string, contextWindowCp: number) => [
-      'quote-detail',
-      quoteId,
-      contextWindowCp,
-    ],
-  },
+vi.mock(import('../src/api/review'), async original => ({
+  reviewKeys: (await original()).reviewKeys,
   fetchReviewQueue: vi.fn(),
   cleanupDependencyReviews: vi.fn(),
   fetchReviewItemDetail: vi.fn(),
@@ -55,62 +34,30 @@ vi.mock('../src/api/review', () => ({
   recheckQuote: vi.fn(),
 }))
 
-const BOOK = {
-  id: 'b1',
-  title: '雨夜',
-  format: 'TXT',
-  source_sha256: 'a'.repeat(64),
-  import_status: 'COMPLETED',
-  read_position_cp: 0,
-  reading_mode: 'initial',
-  version: 1,
-  active_version_id: 'v1',
-  active_version: {
-    id: 'v1',
-    encoding: 'utf-8',
-    parser_version: 'txt-1',
-    normalization_version: 'canonical-lf-1',
-    canonical_sha256: 'b'.repeat(64),
-    canonical_length_cp: 60,
-    warnings: [],
-    created_at: '2026-09-28T00:00:00+00:00',
-  },
-  created_at: '2026-09-28T00:00:00+00:00',
-  updated_at: '2026-09-28T00:00:00+00:00',
-} as never
+const BOOK = bookFixture(60)
 
-const QUEUE = {
+function quoteReview(id: string, reason: ReviewItemOut['reason']): ReviewItemOut {
+  return {
+    id,
+    target_type: 'quote',
+    quote_id: 'q1',
+    gap_id: null,
+    target_text: '「雨停了。」',
+    reason,
+    queue_status: 'PENDING',
+    candidates: {},
+    annotation_version: 2,
+    resolved_by_correction_id: null,
+    version: 1,
+    created_at: '2026-09-28T00:00:00+00:00',
+    updated_at: '2026-09-28T00:00:00+00:00',
+  }
+}
+
+const QUEUE: ReviewQueueResponse = {
   items: [
-    {
-      id: 'r1',
-      target_type: 'quote',
-      quote_id: 'q1',
-      gap_id: null,
-      target_text: '「雨停了。」',
-      reason: 'LOW_CONFIDENCE',
-      queue_status: 'PENDING',
-      candidates: {},
-      annotation_version: 2,
-      resolved_by_correction_id: null,
-      version: 1,
-      created_at: '2026-09-28T00:00:00+00:00',
-      updated_at: '2026-09-28T00:00:00+00:00',
-    },
-    {
-      id: 'r1b',
-      target_type: 'quote',
-      quote_id: 'q1',
-      gap_id: null,
-      target_text: '「雨停了。」',
-      reason: 'AMBIGUOUS_SPEAKER',
-      queue_status: 'PENDING',
-      candidates: {},
-      annotation_version: 2,
-      resolved_by_correction_id: null,
-      version: 1,
-      created_at: '2026-09-28T00:00:00+00:00',
-      updated_at: '2026-09-28T00:00:00+00:00',
-    },
+    quoteReview('r1', 'LOW_CONFIDENCE'),
+    quoteReview('r1b', 'AMBIGUOUS_SPEAKER'),
     {
       id: 'r2',
       target_type: 'gap',
@@ -135,14 +82,13 @@ const QUEUE = {
     targets_total: 2,
     targets_by_status: { PENDING: 2 },
   },
-} as never
+}
 
 describe('ReviewPage', () => {
   it('待确认跨页去重并按需读取后续批次', async () => {
-    const source = QUEUE as ReviewQueueResponse
-    const rows = Array.from({ length: 21 }, (_, i) => ({ ...source.items![0], id: `r${i}`, quote_id: `q${i}`, target_text: `「测试对白 ${i}」` }))
+    const rows = Array.from({ length: 21 }, (_, i) => ({ ...QUEUE.items![0], id: `r${i}`, quote_id: `q${i}`, target_text: `「测试对白 ${i}」` }))
     vi.mocked(reviewApi.fetchReviewQueue).mockImplementation(async (_book, filters) => ({
-      ...source, items: filters?.cursor ? [rows[20], { ...rows[20], id: 'other-reason', reason: 'UNKNOWN_SPEAKER' }] : rows,
+      ...QUEUE, items: filters?.cursor ? [rows[20], { ...rows[20], id: 'other-reason', reason: 'UNKNOWN_SPEAKER' }] : rows,
       next_cursor: filters?.cursor ? null : 'next',
     }) as never)
     renderRoute('/books/:bookId/review', <ReviewPage />, '/books/b1/review')
@@ -157,60 +103,23 @@ describe('ReviewPage', () => {
     expect(reviewApi.fetchReviewQueue).toHaveBeenCalledWith('b1', expect.objectContaining({ cursor: 'next' }), expect.anything())
   })
   beforeEach(() => {
-    vi.mocked(booksApi.fetchBook).mockReset()
-    vi.mocked(booksApi.fetchChapters).mockReset()
-    vi.mocked(booksApi.fetchQuotes).mockReset()
-    vi.mocked(booksApi.fetchGaps).mockReset()
     vi.mocked(booksApi.fetchQuoteDetail).mockReset()
-    vi.mocked(reviewApi.fetchReviewQueue).mockReset()
     vi.mocked(reviewApi.submitGapCorrection).mockReset()
-    vi.mocked(profilesApi.fetchProfiles).mockReset()
 
-    vi.mocked(booksApi.fetchBook).mockResolvedValue(BOOK)
-    vi.mocked(booksApi.fetchChapters).mockResolvedValue([
+    vi.mocked(booksApi.fetchBook).mockReset().mockResolvedValue(BOOK)
+    vi.mocked(booksApi.fetchChapters).mockReset().mockResolvedValue([
       { id: 'c1', ordinal: 0, title: '第一章', start_cp: 0, end_cp: 60, source_href: null },
     ] as never)
-    vi.mocked(booksApi.fetchQuotes).mockResolvedValue({
-      items: [
-        {
-          quote_id: 'q1',
-          book_version_id: 'v1',
-          chapter_id: 'c1',
-          chapter_ordinal: 0,
-          start_cp: 10,
-          end_cp: 16,
-          text: '雨停了。',
-          delimited_text: '「雨停了。」',
-          delimiter: 'corner_bracket',
-          opening: '「',
-          closing: '」',
-          nesting_depth: 0,
-          parent_quote_id: null,
-          kind_hint: null,
-          scanner_version: 'quote-scan-1',
-        normalized: false,
-        },
-      ],
+    vi.mocked(booksApi.fetchQuotes).mockReset().mockResolvedValue({
+      items: [quoteFixture()],
       next_cursor: null,
-    } as never)
-    vi.mocked(booksApi.fetchGaps).mockResolvedValue({
-      items: [
-        {
-          gap_id: 'gap1',
-          book_version_id: 'v1',
-          left_quote_id: null,
-          right_quote_id: 'q1',
-          start_cp: 0,
-          end_cp: 10,
-          narration: '少女合上伞。',
-          paragraph_count: 1,
-          decision: 'UNCERTAIN',
-        },
-      ],
+    })
+    vi.mocked(booksApi.fetchGaps).mockReset().mockResolvedValue({
+      items: [gapFixture('gap1')],
       next_cursor: null,
-    } as never)
-    vi.mocked(reviewApi.fetchReviewQueue).mockResolvedValue(QUEUE)
-    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([])
+    })
+    vi.mocked(reviewApi.fetchReviewQueue).mockReset().mockResolvedValue(QUEUE)
+    vi.mocked(profilesApi.fetchProfiles).mockReset().mockResolvedValue([])
   })
 
   it('列出队列项（带对白原文与 Gap 叙述）并显示权威计数', async () => {
@@ -246,10 +155,9 @@ describe('ReviewPage', () => {
   })
 
   it('校验警告有中文原因和警告样式，并可按原因筛选', async () => {
-    const source = QUEUE as ReviewQueueResponse
     vi.mocked(reviewApi.fetchReviewQueue).mockResolvedValue({
-      ...source,
-      items: [{ ...source.items![0], reason: 'MODEL_OUTPUT_WARNING' }],
+      ...QUEUE,
+      items: [{ ...QUEUE.items![0], reason: 'MODEL_OUTPUT_WARNING' }],
     } as never)
     renderRoute('/books/:bookId/review', <ReviewPage />, '/books/b1/review')
     expect(await screen.findByText('原因：模型结果校验警告')).toHaveClass('status-warning')

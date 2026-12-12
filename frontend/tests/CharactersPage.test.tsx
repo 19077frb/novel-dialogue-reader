@@ -19,7 +19,7 @@ vi.mock('../src/api/characters', () => ({
   confirmCharacterAutoMerge: vi.fn(),
   startCharacterAutoMerge: vi.fn(), fetchLatestCharacterAutoMerge: vi.fn(),
 }))
-vi.mock('../src/api/profiles', () => ({ fetchProfiles: vi.fn(), profileKeys: { profiles: () => ['profiles'] } }))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 vi.mock('../src/api/jobs', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api/jobs')>(),
   fetchTaskQueue: vi.fn().mockResolvedValue({ items: [], next_cursor: null }),
@@ -28,8 +28,9 @@ vi.mock('../src/processing/jobCompletion', async importOriginal => ({
   ...await importOriginal<typeof import('../src/processing/jobCompletion')>(),
   waitForJobCompletion: vi.fn(async job => ({ ...job, state: 'COMPLETED' })),
 }))
-vi.mock('../src/api/books', () => ({
-  fetchBook: vi.fn(), fetchJob: vi.fn(), fetchChapters: vi.fn(), queryKeys: { book: (id: string) => ['book', id], chapters: (id: string) => ['chapters', id] },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
+  fetchBook: vi.fn(), fetchJob: vi.fn(), fetchChapters: vi.fn(),
 }))
 
 const entries: CharacterDirectoryOut[] = [

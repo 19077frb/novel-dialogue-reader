@@ -205,7 +205,7 @@ def test_merge_failure_records_provider_reason_without_model_content(tmp_setting
     ("write_receipt", "export_receipt_write"),
 ])
 def test_export_failure_logs_one_safe_boundary(migrated_client, monkeypatch, target, operation):
-    from fixtures.corrections import import_sample
+    from fixtures.api import import_sample
 
     client = migrated_client
     data = import_sample(client)

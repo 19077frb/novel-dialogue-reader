@@ -9,7 +9,6 @@ import * as jobsApi from '../src/api/jobs'
 import * as profilesApi from '../src/api/profiles'
 import type {
   AnnotationsResponse,
-  BookOut,
   ChapterOut,
   ChapterRosterOut,
   ContentNodeOut,
@@ -23,23 +22,12 @@ import { requestBatchStop, type BatchProgressSnapshot } from '../src/components/
 import { readJournal } from '../src/processing/journal'
 import PreviewPage from '../src/pages/PreviewPage'
 import PreprocessingPage from '../src/pages/PreprocessingPage'
+import { bookFixture, jobFixture, quoteFixture } from './fixtures'
 import { renderRoute } from './helpers'
 import { updateGeneralSettings } from '../src/settings/preferences'
 
-vi.mock('../src/api/books', () => ({
-  queryKeys: {
-    book: (id: string) => ['book', id],
-    chapters: (id: string) => ['chapters', id],
-    content: (id: string, chapter: string | null, cursor: string | null) => [
-      'content',
-      id,
-      chapter,
-      cursor,
-    ],
-    quotes: (id: string, chapter: string | null) => ['quotes', id, chapter],
-    quoteNormalizations: (id: string) => ['quote-normalizations', id],
-    job: (id: string) => ['job', id],
-  },
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
   fetchBook: vi.fn(),
   fetchChapters: vi.fn(),
   fetchContent: vi.fn(),
@@ -51,42 +39,21 @@ vi.mock('../src/api/books', () => ({
   updateQuoteNormalization: vi.fn(),
 }))
 
-vi.mock('../src/api/characters', () => ({
-  characterKeys: {
-    book: (bookId: string, versionId: string | null | undefined) => [
-      'book-characters',
-      bookId,
-      versionId ?? 'active',
-    ],
-    roster: (
-      bookId: string,
-      versionId: string | null | undefined,
-      chapterId: string | null,
-    ) => ['character-roster', bookId, versionId ?? 'active', chapterId],
-    rosterJob: (jobId: string | null) => ['character-roster-job', jobId],
-  },
+vi.mock(import('../src/api/characters'), async original => ({
+  characterKeys: (await original()).characterKeys,
   fetchBookCharacters: vi.fn(),
   fetchCharacterRoster: vi.fn(),
   analyzeCharacterRoster: vi.fn(),
   confirmCharacterRoster: vi.fn(),
 }))
 
-vi.mock('../src/api/annotations', () => ({
-  annotationKeys: {
-    range: (
-      bookId: string,
-      startCp: number,
-      endCp: number,
-      mode: string,
-      horizon: number | null,
-    ) => ['annotations', bookId, startCp, endCp, mode, horizon],
-  },
+vi.mock(import('../src/api/annotations'), async original => ({
+  annotationKeys: (await original()).annotationKeys,
   fetchAnnotations: vi.fn(),
 }))
 
 vi.mock('../src/api/jobs', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api/jobs')>(),
-  jobKeys: { usage: (bookId: string) => ['usage', bookId] },
   estimateRange: vi.fn(),
   preflightDialogue: vi.fn(),
   createJob: vi.fn(),
@@ -97,34 +64,9 @@ vi.mock('../src/api/jobs', async importOriginal => ({
     `${scope}:${value.length}:test-nonce`,
 }))
 
-vi.mock('../src/api/profiles', () => ({
-  profileKeys: { profiles: () => ['model-profiles'], protocols: () => ['protocols'] },
-  fetchProfiles: vi.fn(),
-}))
+vi.mock(import('../src/api/profiles'), () => import('./profileListMock'))
 
-const BOOK = {
-  id: 'b1',
-  title: '雨夜',
-  format: 'TXT',
-  source_sha256: 'a'.repeat(64),
-  import_status: 'COMPLETED',
-  read_position_cp: 0,
-  reading_mode: 'initial',
-  version: 1,
-  active_version_id: 'v1',
-  active_version: {
-    id: 'v1',
-    encoding: 'utf-8',
-    parser_version: 'txt-1',
-    normalization_version: 'canonical-lf-1',
-    canonical_sha256: 'b'.repeat(64),
-    canonical_length_cp: 40,
-    warnings: [],
-    created_at: '2026-09-28T00:00:00+00:00',
-  },
-  created_at: '2026-09-28T00:00:00+00:00',
-  updated_at: '2026-09-28T00:00:00+00:00',
-} as BookOut
+const BOOK = bookFixture(40)
 
 const CHAPTERS = [
   { id: 'c1', ordinal: 0, title: '第一章', start_cp: 0, end_cp: 20, source_href: null },
@@ -258,26 +200,13 @@ const ESTIMATE = {
   ],
 } as EstimateOut
 
-const JOB = {
-  id: 'j1',
-  kind: 'INFERENCE',
+const JOB = jobFixture({
   purpose: 'preview',
-  state: 'COMPLETED',
-  book_id: 'b1',
-  book_version_id: 'v1',
-  progress: null,
-  checkpoint: null,
-  last_error: null,
-  windows: [],
-  remaining_windows: 0,
   windows_total: 2,
   calls: 2,
-  cached_windows: 0,
   unknown_usage_runs: 1,
   usage: { input_tokens: 30, output_tokens: 10, unknown_runs: 1 },
-  created_at: '2026-09-28T00:00:00+00:00',
-  updated_at: '2026-09-28T00:00:00+00:00',
-} as JobDetailOut
+})
 
 const USAGE = {
   book_id: 'b1',
@@ -315,30 +244,14 @@ describe('PreviewPage', () => {
   beforeEach(() => {
     localStorage.clear()
     updateGeneralSettings({ enableExperimentalFeatures: true, enableDialogueStrategies: true })
-    vi.mocked(booksApi.fetchBook).mockReset()
-    vi.mocked(booksApi.fetchChapters).mockReset()
-    vi.mocked(booksApi.fetchContent).mockReset()
-    vi.mocked(booksApi.fetchQuotes).mockReset()
-    vi.mocked(booksApi.fetchJob).mockReset()
-    vi.mocked(booksApi.completeChapterProcessing).mockReset()
-    vi.mocked(booksApi.fetchQuoteNormalizations).mockReset()
     vi.mocked(booksApi.refreshQuoteNormalizations).mockReset()
     vi.mocked(booksApi.updateQuoteNormalization).mockReset()
-    vi.mocked(booksApi.fetchQuoteNormalizations).mockResolvedValue([])
-    vi.mocked(annotationsApi.fetchAnnotations).mockReset()
-    vi.mocked(charactersApi.fetchBookCharacters).mockReset()
-    vi.mocked(charactersApi.fetchCharacterRoster).mockReset()
-    vi.mocked(charactersApi.analyzeCharacterRoster).mockReset()
-    vi.mocked(charactersApi.confirmCharacterRoster).mockReset()
-    vi.mocked(jobsApi.estimateRange).mockReset()
+    vi.mocked(booksApi.fetchQuoteNormalizations).mockReset().mockResolvedValue([])
     vi.mocked(jobsApi.preflightDialogue).mockReset().mockResolvedValue(undefined)
-    vi.mocked(jobsApi.createJob).mockReset()
-    vi.mocked(jobsApi.fetchUsage).mockReset()
-    vi.mocked(profilesApi.fetchProfiles).mockReset()
 
-    vi.mocked(booksApi.fetchBook).mockResolvedValue(BOOK)
-    vi.mocked(booksApi.fetchChapters).mockResolvedValue(CHAPTERS)
-    vi.mocked(booksApi.fetchContent).mockResolvedValue({
+    vi.mocked(booksApi.fetchBook).mockReset().mockResolvedValue(BOOK)
+    vi.mocked(booksApi.fetchChapters).mockReset().mockResolvedValue(CHAPTERS)
+    vi.mocked(booksApi.fetchContent).mockReset().mockResolvedValue({
       book_id: 'b1',
       book_version_id: 'v1',
       canonical_length_cp: 40,
@@ -348,45 +261,26 @@ describe('PreviewPage', () => {
       nodes: NODES,
       next_cursor: null,
     })
-    vi.mocked(booksApi.fetchQuotes).mockResolvedValue({
-      items: [
-        {
-          quote_id: 'q1',
-          book_version_id: 'v1',
-          chapter_id: 'c1',
-          chapter_ordinal: 0,
-          start_cp: 0,
-          end_cp: 6,
-          text: '雨停了。',
-          delimited_text: '「雨停了。」',
-          delimiter: 'corner_bracket',
-          opening: '「',
-          closing: '」',
-          nesting_depth: 0,
-          parent_quote_id: null,
-          kind_hint: null,
-          scanner_version: 'quote-scan-1',
-        normalized: false,
-        },
-      ],
+    vi.mocked(booksApi.fetchQuotes).mockReset().mockResolvedValue({
+      items: [quoteFixture({ start_cp: 0, end_cp: 6 })],
       next_cursor: null,
     })
-    vi.mocked(booksApi.fetchJob).mockResolvedValue(JOB)
-    vi.mocked(booksApi.completeChapterProcessing).mockResolvedValue({
+    vi.mocked(booksApi.fetchJob).mockReset().mockResolvedValue(JOB)
+    vi.mocked(booksApi.completeChapterProcessing).mockReset().mockResolvedValue({
       chapter_id: 'c1',
       dialogue_processed: true,
       quote_count: 1,
       annotated_quote_count: 1,
     })
-    vi.mocked(annotationsApi.fetchAnnotations).mockResolvedValue(ANNOTATIONS)
-    vi.mocked(charactersApi.fetchBookCharacters).mockResolvedValue(ROSTER.confirmed_characters ?? [])
-    vi.mocked(charactersApi.fetchCharacterRoster).mockResolvedValue(ROSTER)
-    vi.mocked(charactersApi.analyzeCharacterRoster).mockResolvedValue(JOB)
-    vi.mocked(charactersApi.confirmCharacterRoster).mockResolvedValue(ROSTER)
-    vi.mocked(jobsApi.estimateRange).mockResolvedValue(ESTIMATE)
-    vi.mocked(jobsApi.createJob).mockResolvedValue(JOB)
-    vi.mocked(jobsApi.fetchUsage).mockResolvedValue(USAGE)
-    vi.mocked(profilesApi.fetchProfiles).mockResolvedValue([
+    vi.mocked(annotationsApi.fetchAnnotations).mockReset().mockResolvedValue(ANNOTATIONS)
+    vi.mocked(charactersApi.fetchBookCharacters).mockReset().mockResolvedValue(ROSTER.confirmed_characters ?? [])
+    vi.mocked(charactersApi.fetchCharacterRoster).mockReset().mockResolvedValue(ROSTER)
+    vi.mocked(charactersApi.analyzeCharacterRoster).mockReset().mockResolvedValue(JOB)
+    vi.mocked(charactersApi.confirmCharacterRoster).mockReset().mockResolvedValue(ROSTER)
+    vi.mocked(jobsApi.estimateRange).mockReset().mockResolvedValue(ESTIMATE)
+    vi.mocked(jobsApi.createJob).mockReset().mockResolvedValue(JOB)
+    vi.mocked(jobsApi.fetchUsage).mockReset().mockResolvedValue(USAGE)
+    vi.mocked(profilesApi.fetchProfiles).mockReset().mockResolvedValue([
       {
         id: 'p1',
         name: '测试提供方',

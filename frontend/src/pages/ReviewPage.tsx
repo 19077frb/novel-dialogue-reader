@@ -223,7 +223,7 @@ export default function ReviewPage() {
 
       <section className="card ndr-review-results">
         {queue.isPending && <p className="hint">正在读取队列…</p>}
-        {queue.isError && <ReadErrorNotice label="队列读取失败" error={queue.error} retrying={queue.isFetching} onRetry={() => void queue.refetch()} />}
+        {queue.isError && <ReadErrorNotice label="队列读取失败" query={queue} />}
         {queue.isSuccess && items.length === 0 && (
           <p className="hint" data-testid="review-empty">
             当前筛选条件下没有待确认项。可调整章节、原因或状态筛选，继续检查其他记录。

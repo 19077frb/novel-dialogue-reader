@@ -68,7 +68,7 @@ function ChapterTaskHistory({ item, chapterId, kind, windowId, onSelect }: {
   return <CollapsibleBlock title="本章后台任务" summary="查询此章节实际保存的任务与恢复入口" open={open} onOpenChange={setOpen}>
       <p className="hint">旧范围没有保存完整任务明细。以下是本章最近的后台任务，不代表它们全部属于此批次。</p>
       {jobs.isPending && <p role="status">正在读取任务…</p>}
-      {jobs.isError && <ReadErrorNotice label="本章任务读取失败" error={jobs.error} retrying={jobs.isFetching} onRetry={() => void jobs.refetch()} />}
+      {jobs.isError && <ReadErrorNotice label="本章任务读取失败" query={jobs} />}
       <PaginatedItems label="本章后台任务" scope={`${item.id}:${chapterId}:${kind}`}>
       {matching?.map(job => <div key={job.id}>{JOB_STATE_LABELS[job.state]} · {new Date(job.created_at).toLocaleString()}
         <button onClick={() => onSelect(job.id)}>查看任务</button>{job.last_error && <p className="status-error">{job.last_error}</p>}</div>)}
@@ -240,7 +240,7 @@ export default function TaskQueuePage() {
       {serviceBlocks.length > 0 && <section aria-label="模型服务阻塞">
         <h3>模型服务需要处理</h3>
         <p className="hint">此浏览器同一地址下，各书籍和标签页中使用相同模型配置的后续请求已暂停，已发出的请求会继续收尾。解决服务问题后可继续等待中的范围，失败或已停止范围需要另行选择重试。</p>
-        {profiles.isError && <ReadErrorNotice label="模型配置名称读取失败" error={profiles.error} retrying={profiles.isFetching} onRetry={() => void profiles.refetch()} />}
+        {profiles.isError && <ReadErrorNotice label="模型配置名称读取失败" query={profiles} />}
         <PaginatedItems label="受阻模型配置" pageSize={5} scope="service-blocks">
           {serviceBlocks.map(block => <article className="card" key={block.profileId}>
             <strong>{profiles.data?.find(profile => profile.id === block.profileId)?.name || block.profileId}</strong>
@@ -276,7 +276,7 @@ export default function TaskQueuePage() {
       </CollapsibleBlock>
       <CollapsibleBlock title="后台任务" summary="包含各书籍的人物识别、对白归属、局部复核及自动合并；详情按需读取。">
         {jobs.isPending && <p role="status">正在读取任务…</p>}
-        {jobs.isError && <ReadErrorNotice label="任务队列读取失败" error={jobs.error} retrying={jobs.isFetching} onRetry={() => { void jobs.refetch() }} />}
+        {jobs.isError && <ReadErrorNotice label="任务队列读取失败" query={jobs} />}
         {jobs.data?.pages.every(page => !page.items.length) && <p>没有{history ? '' : '排队或运行的'}后台任务。</p>}
         <TaskProgressTable label="后台任务" scope={String(history)} showBook
           hasMore={jobs.hasNextPage} loading={jobs.isFetchingNextPage} loadMore={async () => {

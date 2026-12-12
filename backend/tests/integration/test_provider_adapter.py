@@ -14,13 +14,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import CredentialMode, ErrorCode, InferenceRunState  # noqa: F401
 from ndr.llm.adapters import ChatCompletionsAdapter
 from ndr.llm.adapters.anthropic_messages import AnthropicMessagesAdapter
 from ndr.llm.errors import KIND_TO_CODE, ProviderError, ProviderErrorKind
 from ndr.llm.prompts.connection import ECHO_OBJECT
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import InferenceRun
 from ndr.storage.transactions import transaction
 
@@ -615,19 +615,14 @@ def test_connection_endpoint_with_fake_provider_records_run(
     assert data["run_id"]
 
     settings = fake_provider_client.app.state.settings
-    engine = create_db_engine(settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            run = session.get(InferenceRun, data["run_id"])
-            assert run is not None
-            assert run.state is InferenceRunState.SUCCEEDED
-            assert run.usage_json is None  # 未知用量保持 NULL，不写成 0
-            snapshot = json.loads(run.profile_snapshot_json)
-            assert snapshot["purpose"] == "connection-test"
-            assert "api_key" not in run.profile_snapshot_json
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, transaction(factory) as session:
+        run = session.get(InferenceRun, data["run_id"])
+        assert run is not None
+        assert run.state is InferenceRunState.SUCCEEDED
+        assert run.usage_json is None  # 未知用量保持 NULL，不写成 0
+        snapshot = json.loads(run.profile_snapshot_json)
+        assert snapshot["purpose"] == "connection-test"
+        assert "api_key" not in run.profile_snapshot_json
 
 
 def test_connection_endpoint_refuses_fake_provider_without_enablement(
@@ -736,14 +731,9 @@ def test_connection_endpoint_reports_failure_without_fake_success(tmp_path, monk
     assert data["error_code"] == "PROVIDER_CONNECTION_FAILED"
     assert data["usage"] is None and data["usage_unknown"] is True
 
-    engine = create_db_engine(settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            runs = list(session.execute(select(InferenceRun)).scalars())
-            assert len(runs) == 1
-            assert runs[0].state is InferenceRunState.FAILED
-            assert runs[0].usage_json is None
-            assert runs[0].error_code == "PROVIDER_CONNECTION_FAILED"
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, transaction(factory) as session:
+        runs = list(session.execute(select(InferenceRun)).scalars())
+        assert len(runs) == 1
+        assert runs[0].state is InferenceRunState.FAILED
+        assert runs[0].usage_json is None
+        assert runs[0].error_code == "PROVIDER_CONNECTION_FAILED"

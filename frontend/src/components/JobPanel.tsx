@@ -108,7 +108,7 @@ export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
   })
 
   if (job.isPending) return <p className="hint">正在查询任务状态…</p>
-  if (job.isError) return <ReadErrorNotice label="任务状态查询失败" error={job.error} retrying={job.isFetching} onRetry={() => void job.refetch()} />
+  if (job.isError) return <ReadErrorNotice label="任务状态查询失败" query={job} />
 
   const info = recovery.data
   const recoveryActions = info?.actions ?? []

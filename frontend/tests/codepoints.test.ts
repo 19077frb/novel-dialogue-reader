@@ -30,4 +30,17 @@ describe('码点与 UTF-16 映射', () => {
     // 与 Python 的码点切片一致：后端给的 [start_cp, end_cp) 直接可用
     expect(sliceByCodepoints(text, 100, 105, 106)).toBe('🐈')
   })
+
+  it('跨段切片保留引号、连续标点、换行与扩展字符', () => {
+    const text = '「😀你好。第二句！？」\n尾句'
+    const parts = [[10, 15], [15, 22], [22, 24]].map(([start, end]) => sliceByCodepoints(text, 10, start, end))
+    expect(parts).toEqual(['「😀你好。', '第二句！？」\n', '尾句'])
+    expect(parts.join('')).toBe(text)
+  })
+
+  it('处理空段、无标点和分行的正文', () => {
+    expect(sliceByCodepoints('', 0, 0, 8)).toBe('')
+    expect(sliceByCodepoints('没有标点', 0, 0, 4)).toBe('没有标点')
+    expect(sliceByCodepoints('第一行\n第二行', 0, 0, 4)).toBe('第一行\n')
+  })
 })

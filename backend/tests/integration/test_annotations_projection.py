@@ -8,27 +8,17 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import create_fake_profile, import_sample
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.database import session_scope
+from fixtures.texts import RAIN_CHAPTER as SAMPLE
 from ndr.app import create_app
 from ndr.config import Settings
 from ndr.domain.enums import AnnotationStatus, JobState
 from ndr.jobs.scheduler import run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.migrate import run_migrations
 from ndr.storage.models import Annotation, BookCharacter, InferenceRun, Quote, Scene, SpeakerGroup
 from ndr.storage.transactions import transaction
-
-SAMPLE = (
-    "第一章 雨夜\n"
-    "「雨停了。」少女合上伞。\n"
-    "少年没有回答，只是把外套递了过去。\n"
-    "「……谢谢。」她低声说。\n"
-    "「不用谢。」\n"
-    "远处传来钟声，两人都没有再开口。\n"
-    "「明天也来这里吧。」少年忽然说。\n"
-    "「嗯。」少女点了点头。\n"
-)
 
 
 def test_pending_review_ranges_include_unannotated_and_nested_quotes(fake_provider_client):
@@ -92,15 +82,11 @@ def _create_and_run(client: TestClient, settings: Settings, book_id: str, profil
             "run_now": False,
         },
     ).json()["data"]
-    engine = create_db_engine(settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(settings) as factory:
         outcome = run_job(
             factory, settings, job_id=job["id"], adapter_factory=lambda *_: FakeProviderAdapter()
         )
         assert outcome.state is JobState.COMPLETED
-    finally:
-        engine.dispose()
     return job["id"]
 
 
@@ -163,9 +149,7 @@ def test_nested_quotes_are_not_counted_as_unprocessed_targets(
 def test_owned_nested_thought_shares_color_and_respects_horizon(fake_provider_client):
     client = fake_provider_client
     sample = "第一章\n「她想『明天见』，然后离开了。」\n「明天见」\n"
-    data = client.post("/api/books/import", files={
-        "file": ("thought.txt", sample.encode(), "text/plain"),
-    }).json()["data"]
+    data = import_sample(client, sample, filename="thought.txt")
     factory = client.app.state.session_factory
     with transaction(factory) as session:
         quotes = list(session.scalars(select(Quote).where(
@@ -236,91 +220,86 @@ def test_projection_assigns_stable_colors_and_horizon_withholds_late_evidence(
     data = import_sample(fake_provider_client, SAMPLE)
     book_id = data["book_id"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            # 直接写入两条有明确归属的标注，其中第二条的可见时点在文末
-            from ndr.storage.models import BookVersion, Quote, Scene, SpeakerGroup
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        # 直接写入两条有明确归属的标注，其中第二条的可见时点在文末
+        from ndr.storage.models import BookVersion, Quote, Scene, SpeakerGroup
 
-            version = session.get(BookVersion, data["book_version_id"])
-            assert version is not None
-            quotes = list(
-                session.execute(
-                    select(Quote).where(Quote.book_version_id == version.id).order_by(Quote.start_cp)
-                ).scalars()
-            )
-            scene = Scene(book_version_id=version.id, start_cp=0, status=__import__(
-                "ndr.domain.enums", fromlist=["SceneStatus"]
-            ).SceneStatus.OPEN)
-            session.add(scene)
-            session.flush()
-            group = SpeakerGroup(
+        version = session.get(BookVersion, data["book_version_id"])
+        assert version is not None
+        quotes = list(
+            session.execute(
+                select(Quote).where(Quote.book_version_id == version.id).order_by(Quote.start_cp)
+            ).scalars()
+        )
+        scene = Scene(book_version_id=version.id, start_cp=0, status=__import__(
+            "ndr.domain.enums", fromlist=["SceneStatus"]
+        ).SceneStatus.OPEN)
+        session.add(scene)
+        session.flush()
+        group = SpeakerGroup(
+            scene_id=scene.id,
+            first_quote_id=quotes[0].id,
+            display_label="S1",
+            canonical_name="绫濑沙季",
+            description=first_description,
+        )
+        session.add(group)
+        session.flush()
+        second_scene = Scene(
+            book_version_id=version.id,
+            start_cp=quotes[2].start_cp,
+            status=__import__("ndr.domain.enums", fromlist=["SceneStatus"]).SceneStatus.OPEN,
+        )
+        session.add(second_scene)
+        session.flush()
+        same_person = SpeakerGroup(
+            scene_id=second_scene.id,
+            first_quote_id=quotes[2].id,
+            display_label="S1",
+            canonical_name="绫濑沙季",
+            description="同一人物在新场景再次出现",
+        )
+        session.add(same_person)
+        session.flush()
+        session.add(
+            Annotation(
+                quote_id=quotes[0].id,
                 scene_id=scene.id,
-                first_quote_id=quotes[0].id,
-                display_label="S1",
-                canonical_name="绫濑沙季",
-                description=first_description,
+                kind="speech",
+                assignment="EXISTING",
+                basis="DIRECT",
+                speaker_id=group.id,
+                status=AnnotationStatus.ACCEPTED,
+                source="MODEL",
+                visible_from_cp=quotes[0].end_cp,
             )
-            session.add(group)
-            session.flush()
-            second_scene = Scene(
-                book_version_id=version.id,
-                start_cp=quotes[2].start_cp,
-                status=__import__("ndr.domain.enums", fromlist=["SceneStatus"]).SceneStatus.OPEN,
+        )
+        session.add(
+            Annotation(
+                quote_id=quotes[1].id,
+                scene_id=scene.id,
+                kind="speech",
+                assignment="EXISTING",
+                basis="DIRECT",
+                speaker_id=group.id,
+                status=AnnotationStatus.ACCEPTED,
+                source="MODEL",
+                visible_from_cp=len(SAMPLE),  # 后文才揭示
             )
-            session.add(second_scene)
-            session.flush()
-            same_person = SpeakerGroup(
+        )
+        session.add(
+            Annotation(
+                quote_id=quotes[2].id,
                 scene_id=second_scene.id,
-                first_quote_id=quotes[2].id,
-                display_label="S1",
-                canonical_name="绫濑沙季",
-                description="同一人物在新场景再次出现",
+                kind="speech",
+                assignment="EXISTING",
+                basis="COREFERENCE",
+                speaker_id=same_person.id,
+                status=AnnotationStatus.ACCEPTED,
+                source="MODEL",
+                visible_from_cp=len(SAMPLE) if late_description else quotes[0].end_cp,
             )
-            session.add(same_person)
-            session.flush()
-            session.add(
-                Annotation(
-                    quote_id=quotes[0].id,
-                    scene_id=scene.id,
-                    kind="speech",
-                    assignment="EXISTING",
-                    basis="DIRECT",
-                    speaker_id=group.id,
-                    status=AnnotationStatus.ACCEPTED,
-                    source="MODEL",
-                    visible_from_cp=quotes[0].end_cp,
-                )
-            )
-            session.add(
-                Annotation(
-                    quote_id=quotes[1].id,
-                    scene_id=scene.id,
-                    kind="speech",
-                    assignment="EXISTING",
-                    basis="DIRECT",
-                    speaker_id=group.id,
-                    status=AnnotationStatus.ACCEPTED,
-                    source="MODEL",
-                    visible_from_cp=len(SAMPLE),  # 后文才揭示
-                )
-            )
-            session.add(
-                Annotation(
-                    quote_id=quotes[2].id,
-                    scene_id=second_scene.id,
-                    kind="speech",
-                    assignment="EXISTING",
-                    basis="COREFERENCE",
-                    speaker_id=same_person.id,
-                    status=AnnotationStatus.ACCEPTED,
-                    source="MODEL",
-                    visible_from_cp=len(SAMPLE) if late_description else quotes[0].end_cp,
-                )
-            )
-    finally:
-        engine.dispose()
+        )
 
     full = fake_provider_client.get(
         f"/api/books/{book_id}/annotations",
@@ -360,16 +339,11 @@ def test_projection_is_read_only_and_needs_no_model(
     data = import_sample(fake_provider_client, SAMPLE)
     book_id = data["book_id"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            before = (
-                len(list(session.execute(select(Annotation)).scalars())),
-                len(list(session.execute(select(InferenceRun)).scalars())),
-            )
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        before = (
+            len(list(session.execute(select(Annotation)).scalars())),
+            len(list(session.execute(select(InferenceRun)).scalars())),
+        )
 
     for _ in range(3):
         response = fake_provider_client.get(
@@ -378,16 +352,11 @@ def test_projection_is_read_only_and_needs_no_model(
         )
         assert response.status_code == 200
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            after = (
-                len(list(session.execute(select(Annotation)).scalars())),
-                len(list(session.execute(select(InferenceRun)).scalars())),
-            )
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        after = (
+            len(list(session.execute(select(Annotation)).scalars())),
+            len(list(session.execute(select(InferenceRun)).scalars())),
+        )
     assert before == after == (0, 0)
 
 
@@ -421,14 +390,10 @@ def test_deterministic_fake_provider_produces_colored_projection(tmp_path) -> No
             },
         ).json()["data"]
 
-        engine = create_db_engine(settings)
-        factory = create_session_factory(engine)
-        try:
+        with session_scope(settings) as factory:
             outcome = run_job(
                 factory, settings, job_id=job["id"], credentials=app.state.credentials
             )
-        finally:
-            engine.dispose()
         assert outcome.state is JobState.COMPLETED
         assert outcome.calls >= 1
 

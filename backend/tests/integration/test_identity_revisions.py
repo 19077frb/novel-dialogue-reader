@@ -9,18 +9,17 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.api import create_fake_profile, import_sample
 from fixtures.corrections import (
     annotation_state,
     annotations_of,
     count_rows,
-    create_fake_profile,
-    import_sample,
     quote_ids,
     run_deterministic_job,
     scene_groups,
     scene_state,
-    session_scope,
 )
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.storage.models import Annotation, AnnotationHistory, Correction, IdentityRevision
 from ndr.storage.transactions import transaction
@@ -191,7 +190,7 @@ def test_cross_scene_group_is_rejected(
 ) -> None:
     """merge 只能在本场景内进行；引用别的场景的分组一律 422。"""
 
-    from fixtures.corrections import CHAPTER_TWO_CP
+    from fixtures.texts import CHAPTER_TWO_CP
 
     data = import_sample(fake_provider_client)
     book_id = data["book_id"]

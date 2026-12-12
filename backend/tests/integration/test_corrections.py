@@ -12,15 +12,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import (
-    CHAPTER_TWO_CP,
-    annotations_of,
-    create_fake_profile,
-    import_sample,
-    quote_ids,
-    run_deterministic_job,
-    session_scope,
-)
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.corrections import annotations_of, quote_ids, run_deterministic_job
+from fixtures.database import session_scope
+from fixtures.texts import CHAPTER_TWO_CP
 from ndr.config import Settings
 from ndr.corrections.history import annotation_snapshot
 from ndr.corrections.invalidator import mark_stale, upsert_review_item

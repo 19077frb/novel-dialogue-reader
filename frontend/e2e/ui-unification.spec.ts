@@ -1,10 +1,10 @@
-import { revealProfile } from './profiles'
 import { expect, test } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+
+import { fixture } from './books'
+import { revealProfile } from './profiles'
 
 // Actual local frontend/backend, isolated test library, offline FakeProvider only.
-const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/sample-utf8.txt')
+const file = fixture('sample-utf8.txt')
 for (const layout of [
   { name: 'wide-light', width: 1440, height: 900, colorScheme: 'light' as const },
   { name: 'compact-desktop', width: 1024, height: 768, colorScheme: 'light' as const },
@@ -28,7 +28,7 @@ for (const layout of [
     await page.getByTestId('profile-save').click()
     await revealProfile(page, `UI ${layout.name}`)
     await page.goto('/library')
-    await page.getByTestId('import-file-input').setInputFiles(fixture)
+    await page.getByTestId('import-file-input').setInputFiles(file)
     await page.getByTestId('import-submit').click()
     await expect(page.getByTestId('import-result')).toContainText('导入完成')
     const href = await page.getByTestId('book-card').filter({ hasText: 'sample-utf8' })

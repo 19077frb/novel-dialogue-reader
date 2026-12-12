@@ -1,5 +1,19 @@
 import { expect, type Page } from '@playwright/test'
 
+export async function processFirstChapter(page: Page, profileLabel: string, options: { estimate?: boolean } = {}) {
+  await page.getByRole('link', { name: '预览与处理' }).click()
+  await expect(page).toHaveURL(/\/books\/[^/]+\/preview/)
+  await page.getByTestId('preview-profile').selectOption({ label: profileLabel })
+  await confirmChapterRoster(page)
+  if (options.estimate) {
+    await page.getByTestId('preview-estimate').click()
+    await expect(page.getByTestId('estimate-summary')).toBeVisible()
+  }
+  await selectAllChapterWindows(page)
+  await page.getByTestId('preview-run').click()
+  await expect(page.getByTestId('job-state')).toHaveText('已完成', { timeout: 30_000 })
+}
+
 /** Explicitly include completed windows when a scenario reuses an imported book. */
 export async function selectAllChapterWindows(page: Page) {
   await page.getByTestId('preview-step-range').click()

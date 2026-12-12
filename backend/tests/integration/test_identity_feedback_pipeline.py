@@ -5,10 +5,10 @@ from copy import deepcopy
 
 import pytest
 from sqlalchemy import select
-from test_expression_pipeline import StageAdapter, prepare
 
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.domain.enums import AnnotationSource, AnnotationStatus, JobState, QuoteKind
-from ndr.jobs.scheduler import run_job
 from ndr.llm.errors import ProviderError, ProviderErrorKind
 from ndr.storage.models import Annotation, InferenceRun, Job, ModelProfile, Quote, SpeakerGroup
 from ndr.storage.transactions import transaction
@@ -87,9 +87,7 @@ def test_feedback_does_not_bypass_independent_agreement_verification(
     create, factory = prepare(client, identity_feedback=True)
     job = create("feedback-verdict")
     adapter = FeedbackAdapter(verdict=verdict)
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 5
     with factory() as session:
@@ -115,17 +113,10 @@ def test_received_feedback_reused_after_pause_without_new_dispatch(fake_provider
             session.get(Job, job["id"]).state = JobState.PAUSING
 
     adapter = FeedbackAdapter(pause=(2, pause))
-    assert (
-        run_job(
-            factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-        ).state
-        is JobState.PAUSED
-    )
+    assert run_with_adapter(client, job["id"], adapter).state is JobState.PAUSED
     with transaction(factory) as session:
         session.get(Job, job["id"]).state = JobState.QUEUED
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 5
 
@@ -136,9 +127,7 @@ def test_feedback_timeout_stops_and_is_not_automatically_repeated(fake_provider_
     job = create("feedback-timeout")
     adapter = FeedbackAdapter(timeout=True)
     for _ in range(2):
-        result = run_job(
-            factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-        )
+        result = run_with_adapter(client, job["id"], adapter)
         assert result.state is JobState.NEEDS_RECONCILIATION
     assert len(adapter.calls) == 2
     with factory() as session:
@@ -149,13 +138,11 @@ def test_empty_feedback_adds_only_one_stage_and_cached_result_does_not_repeat_it
     fake_provider_client,
 ):
     client = fake_provider_client
-    create, factory = prepare(client, identity_feedback=True)
+    create, _ = prepare(client, identity_feedback=True)
     adapter = FeedbackAdapter(empty=True)
     for key in ("empty-feedback", "empty-feedback-cache"):
         job = create(key)
-        result = run_job(
-            factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-        )
+        result = run_with_adapter(client, job["id"], adapter)
         assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 3
 
@@ -177,9 +164,7 @@ def test_valid_feedback_remains_pending_if_independent_review_fails(fake_provide
             return raw
 
     adapter = FailedReview()
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED
     assert len(adapter.calls) == 3
     with factory() as session:
@@ -258,9 +243,7 @@ def test_feedback_cannot_override_existing_manual_quote(fake_provider_client):
         session.add(annotation)
     job = create("locked-feedback")
     adapter = FeedbackAdapter()
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     with factory() as session:
         annotation = session.scalar(select(Annotation))
@@ -325,9 +308,7 @@ def test_new_anonymous_feedback_uses_adjudicated_identities_not_feedback_local_r
 
     job = create("feedback-new-anonymous")
     adapter = AnonymousAdapter(verdict=verdict)
-    result = run_job(
-        factory, client.app.state.settings, job_id=job["id"], adapter_factory=lambda *_: adapter
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 5
     with factory() as session:

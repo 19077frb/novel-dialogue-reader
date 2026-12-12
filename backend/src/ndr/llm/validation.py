@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import json
+from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -197,19 +198,27 @@ def repair_undeclared_speakers(
     return repaired, warnings
 
 
+def _speaker_uses(output: LlmOutput) -> dict[str, list[QuoteLabel]]:
+    """Keep model order for ties, including duplicate and unknown quote references."""
+    uses: dict[str, list[QuoteLabel]] = defaultdict(list)
+    for label in output.labels:
+        if label.speaker_ref is not None and has_owner_contract(label):
+            uses[label.speaker_ref].append(label)
+    return uses
+
+
 def repair_declared_first_speakers(
     output: LlmOutput, targets: LabelingTargets
 ) -> tuple[LlmOutput, list[str]]:
     """Normalize only a unique, explicit declaration at its actual first use."""
     declarations = {speaker.temp_ref: speaker for speaker in output.new_speakers}
-    counts = {ref: sum(s.temp_ref == ref for s in output.new_speakers)
-              for ref in declarations}
+    counts = Counter(speaker.temp_ref for speaker in output.new_speakers)
+    by_speaker = _speaker_uses(output)
     positions = {ref: index for index, ref in enumerate(targets.quote_ids)}
     replacements = {}
     warnings = []
     for ref, speaker in declarations.items():
-        uses = [label for label in output.labels if label.speaker_ref == ref
-                and has_owner_contract(label)]
+        uses = by_speaker.get(ref)
         if not uses or counts[ref] != 1 or ref in targets.speaker_refs:
             continue
         first = min(uses, key=lambda label: positions.get(label.quote_id, len(positions)))
@@ -306,10 +315,47 @@ def repair_confirmed_speakers_after_break(
     )
 
 
+def _speaker_issue(
+    label: QuoteLabel, initial_scene: str, known: set[str], declared: dict[str, str]
+) -> ValidationIssue | None:
+    if not has_owner_contract(label) or label.assignment is None:
+        return None
+    ref, quote_id = label.speaker_ref, label.quote_id
+    if label.assignment is Assignment.EXISTING:
+        # BREAK 后旧场景的编号失效，只能引用在新场景已重新声明的人物。
+        if declared.get(str(ref)) == label.scene_ref:
+            return None
+        if label.scene_ref != initial_scene:
+            return ValidationIssue(
+                "old_scene_speaker",
+                f"对白 {quote_id} 在切场景后仍引用旧人物 {ref}；"
+                "请先用 NEW + new_speakers 在新场景重新声明",
+                quote_id,
+            )
+        if ref not in known:
+            return ValidationIssue(
+                "unknown_speaker", f"对白 {quote_id} 引用了未知说话人 {ref}", quote_id
+            )
+    elif label.assignment is Assignment.NEW:
+        if ref not in declared:
+            return ValidationIssue(
+                "undeclared_new_speaker", f"对白 {quote_id} 使用了未声明的临时人物 {ref}", quote_id
+            )
+        if declared[ref] != label.scene_ref:
+            return ValidationIssue(
+                "speaker_scene_mismatch", f"临时人物 {ref} 属于其它场景", quote_id
+            )
+    return None
+
+
 def validate_output(output: LlmOutput, targets: LabelingTargets) -> ValidationReport:
     """按程序生成的允许集合校验输出；返回接受的对白标签与全部问题。"""
 
     issues: list[ValidationIssue] = []
+
+    def add_issue(code: str, message: str, target_id: str | None = None) -> None:
+        issues.append(ValidationIssue(code, message, target_id))
+
     allowed_quotes = set(targets.quote_ids)
     allowed_gaps = set(targets.gap_ids)
     allowed_scenes = set(targets.scene_refs)
@@ -317,8 +363,7 @@ def validate_output(output: LlmOutput, targets: LabelingTargets) -> ValidationRe
     allowed_evidence = set(targets.evidence_ids)
 
     # 1) 场景声明
-    new_scenes: set[str] = set()
-    scene_updates_by_gap: dict[str, str] = {}
+    updated_gaps: set[str] = set()
     scene_starts: dict[str, str] = {}
     break_gaps = {
         decision.gap_id
@@ -326,67 +371,48 @@ def validate_output(output: LlmOutput, targets: LabelingTargets) -> ValidationRe
         if decision.decision is GapDecision.BREAK
     }
     for update in output.scene_updates:
-        if update.temp_ref in new_scenes or update.temp_ref in allowed_scenes:
-            issues.append(
-                ValidationIssue(
-                    "duplicate_scene_ref", f"场景引用 {update.temp_ref} 重复", update.temp_ref
-                )
+        if update.temp_ref in allowed_scenes:
+            add_issue("duplicate_scene_ref", f"场景引用 {update.temp_ref} 重复", update.temp_ref)
+        allowed_scenes.add(update.temp_ref)
+        if update.after_gap_id in updated_gaps:
+            add_issue(
+                "duplicate_scene_update",
+                f"Gap {update.after_gap_id} 声明了多个新场景",
+                update.after_gap_id,
             )
-        new_scenes.add(update.temp_ref)
-        if update.after_gap_id in scene_updates_by_gap:
-            issues.append(
-                ValidationIssue(
-                    "duplicate_scene_update",
-                    f"Gap {update.after_gap_id} 声明了多个新场景",
-                    update.after_gap_id,
-                )
-            )
-        scene_updates_by_gap[update.after_gap_id] = update.temp_ref
+        updated_gaps.add(update.after_gap_id)
         if update.starts_at_quote_id in scene_starts:
-            issues.append(
-                ValidationIssue(
-                    "duplicate_scene_start",
-                    f"对白 {update.starts_at_quote_id} 被多个新场景作为起点",
-                    update.starts_at_quote_id,
-                )
+            add_issue(
+                "duplicate_scene_start",
+                f"对白 {update.starts_at_quote_id} 被多个新场景作为起点",
+                update.starts_at_quote_id,
             )
         scene_starts[update.starts_at_quote_id] = update.temp_ref
         if update.after_gap_id not in allowed_gaps:
-            issues.append(
-                ValidationIssue(
-                    "unknown_gap_in_scene_update",
-                    f"场景声明引用了未发送的 Gap：{update.after_gap_id}",
-                    update.temp_ref,
-                )
+            add_issue(
+                "unknown_gap_in_scene_update",
+                f"场景声明引用了未发送的 Gap：{update.after_gap_id}",
+                update.temp_ref,
             )
         elif update.after_gap_id not in break_gaps:
-            issues.append(
-                ValidationIssue(
-                    "scene_update_without_break",
-                    f"新场景必须由 BREAK 决策触发，但 {update.after_gap_id} 不是 BREAK",
-                    update.temp_ref,
-                )
+            add_issue(
+                "scene_update_without_break",
+                f"新场景必须由 BREAK 决策触发，但 {update.after_gap_id} 不是 BREAK",
+                update.temp_ref,
             )
         if update.starts_at_quote_id not in allowed_quotes:
-            issues.append(
-                ValidationIssue(
-                    "unknown_quote_in_scene_update",
-                    f"场景起点不是本窗口目标对白（只读上下文不能作为起点）："
-                    f"{update.starts_at_quote_id}",
-                    update.temp_ref,
-                )
+            add_issue(
+                "unknown_quote_in_scene_update",
+                f'场景起点不是本窗口目标对白（只读上下文不能作为起点）：{update.starts_at_quote_id}',
+                update.temp_ref,
             )
-    for gap_id in sorted(break_gaps):
-        if gap_id not in scene_updates_by_gap:
-            issues.append(
-                ValidationIssue(
-                    "break_without_scene_update",
-                    f"BREAK {gap_id} 缺少 scene_updates 声明；切场景后旧 S 编号失效",
-                    gap_id,
-                )
-            )
+    for gap_id in sorted(break_gaps - updated_gaps):
+        add_issue(
+            "break_without_scene_update",
+            f"BREAK {gap_id} 缺少 scene_updates 声明；切场景后旧 S 编号失效",
+            gap_id,
+        )
 
-    allowed_scenes |= new_scenes
     initial_scene = targets.scene_refs[0] if targets.scene_refs else "scene_current"
     expected_scene_by_quote: dict[str, str] = {}
     current_scene = initial_scene
@@ -398,209 +424,115 @@ def validate_output(output: LlmOutput, targets: LabelingTargets) -> ValidationRe
     # 2) 新人物
     new_speakers: dict[str, str] = {}
     for speaker in output.new_speakers:
+        ref = speaker.temp_ref
         if speaker.character_id and speaker.character_id not in targets.character_ids:
-            issues.append(ValidationIssue(
-                "unknown_character_in_speaker", "人物引用了未提供的全书人物 ID",
-                speaker.temp_ref,
-            ))
+            add_issue("unknown_character_in_speaker", "人物引用了未提供的全书人物 ID", ref)
         if speaker.character_id and not speaker.evidence_refs:
-            issues.append(ValidationIssue(
-                "missing_character_evidence", "关联已有全书人物必须提供原文证据",
-                speaker.temp_ref,
-            ))
+            add_issue("missing_character_evidence", "关联已有全书人物必须提供原文证据", ref)
         if (targets.require_display_names or isinstance(output, ExpressionLlmOutput)) and (
             not valid_display_name(speaker.name)
             and not (speaker.name is None and speaker.character_id
                      and speaker.character_id in targets.known_declaration_ids)
         ):
-            issues.append(ValidationIssue(
-                "missing_speaker_name", "新人物必须在 name 填写简短姓名或称呼，详细描述另填",
-                speaker.temp_ref,
-            ))
+            add_issue(
+                "missing_speaker_name",
+                "新人物必须在 name 填写简短姓名或称呼，详细描述另填",
+                ref,
+            )
         if speaker.real_name and (
             not valid_display_name(speaker.real_name) or not speaker.evidence_refs
         ):
-            issues.append(ValidationIssue(
-                "missing_real_name_evidence", "真实姓名必须提供原文证据且为简短姓名",
-                speaker.temp_ref,
-            ))
-        if speaker.temp_ref in new_speakers:
-            issues.append(
-                ValidationIssue(
-                    "duplicate_speaker_ref", f"人物引用 {speaker.temp_ref} 重复", speaker.temp_ref
-                )
-            )
-        new_speakers[speaker.temp_ref] = speaker.scene_ref
+            add_issue("missing_real_name_evidence", "真实姓名必须提供原文证据且为简短姓名", ref)
+        if ref in new_speakers:
+            add_issue("duplicate_speaker_ref", f"人物引用 {ref} 重复", ref)
+        new_speakers[ref] = speaker.scene_ref
         if speaker.scene_ref not in allowed_scenes:
-            issues.append(
-                ValidationIssue(
-                    "unknown_scene_in_speaker",
-                    f"新人物引用了未知场景：{speaker.scene_ref}",
-                    speaker.temp_ref,
-                )
+            add_issue(
+                "unknown_scene_in_speaker",
+                f"新人物引用了未知场景：{speaker.scene_ref}",
+                ref,
             )
         if speaker.first_quote_id not in allowed_quotes:
-            issues.append(
-                ValidationIssue(
-                    "unknown_quote_in_speaker",
-                    f"新人物的首次发言不在目标里：{speaker.first_quote_id}",
-                    speaker.temp_ref,
-                )
+            add_issue(
+                "unknown_quote_in_speaker",
+                f"新人物的首次发言不在目标里：{speaker.first_quote_id}",
+                ref,
             )
 
     # 3) Gap 决策
     seen_gaps: set[str] = set()
     for decision in output.gap_decisions:
         if decision.gap_id in seen_gaps:
-            issues.append(
-                ValidationIssue(
-                    "duplicate_gap_decision",
-                    f"Gap {decision.gap_id} 重复决策",
-                    decision.gap_id,
-                )
-            )
+            add_issue("duplicate_gap_decision", f"Gap {decision.gap_id} 重复决策", decision.gap_id)
         seen_gaps.add(decision.gap_id)
         if decision.gap_id not in allowed_gaps:
-            issues.append(
-                ValidationIssue(
-                    "unknown_gap", f"引用了未发送的 Gap：{decision.gap_id}", decision.gap_id
-                )
-            )
+            add_issue("unknown_gap", f"引用了未发送的 Gap：{decision.gap_id}", decision.gap_id)
 
     # 4) 对白标签：覆盖、唯一、引用合法
+    by_speaker = _speaker_uses(output)
     positions = {ref: index for index, ref in enumerate(targets.quote_ids)}
     for speaker in output.new_speakers:
-        uses = [label for label in output.labels if label.speaker_ref == speaker.temp_ref
-                and has_owner_contract(label)]
+        uses = by_speaker.get(speaker.temp_ref)
         if not uses or speaker.temp_ref in allowed_speakers:
             continue  # Name supplements need not create a second group.
         first = min(uses, key=lambda label: positions.get(label.quote_id, len(positions)))
         if (first.assignment is not Assignment.NEW
                 or first.quote_id != speaker.first_quote_id):
-            issues.append(ValidationIssue(
+            add_issue(
                 "speaker_used_before_creation",
                 f"人物 {speaker.temp_ref} 的首次引用必须与声明一致并使用 NEW",
                 first.quote_id,
-            ))
+            )
     seen_quotes: set[str] = set()
     accepted: list[QuoteLabel] = []
     for label in output.labels:
         if label.quote_id in seen_quotes:
-            issues.append(
-                ValidationIssue(
-                    "duplicate_label", f"对白 {label.quote_id} 出现多条标签", label.quote_id
-                )
-            )
+            add_issue("duplicate_label", f"对白 {label.quote_id} 出现多条标签", label.quote_id)
             continue
         seen_quotes.add(label.quote_id)
         if label.quote_id not in allowed_quotes:
-            issues.append(
-                ValidationIssue(
-                    "unknown_quote", f"引用了未发送的对白：{label.quote_id}", label.quote_id
-                )
-            )
+            add_issue("unknown_quote", f"引用了未发送的对白：{label.quote_id}", label.quote_id)
             continue
         if label.scene_ref not in allowed_scenes:
-            issues.append(
-                ValidationIssue(
-                    "unknown_scene",
-                    f"对白 {label.quote_id} 引用了未知场景 {label.scene_ref}",
-                    label.quote_id,
-                )
+            add_issue(
+                "unknown_scene",
+                f"对白 {label.quote_id} 引用了未知场景 {label.scene_ref}",
+                label.quote_id,
             )
             continue
         expected_scene = expected_scene_by_quote.get(label.quote_id, initial_scene)
         if label.scene_ref != expected_scene:
-            issues.append(
-                ValidationIssue(
-                    "speaker_scene_mismatch",
-                    (
-                        f"对白 {label.quote_id} 应属于 {expected_scene}，"
-                        f"不能继续使用 {label.scene_ref}"
-                    ),
-                    label.quote_id,
-                )
+            add_issue(
+                "speaker_scene_mismatch",
+                f'对白 {label.quote_id} 应属于 {expected_scene}，不能继续使用 {label.scene_ref}',
+                label.quote_id,
             )
             continue
-        if has_owner_contract(label) and label.assignment is not None:
-            if label.assignment is Assignment.EXISTING:
-                # BREAK 后旧场景的 S1/S2 立即失效；新场景只能复用本次输出中
-                # 已经以 NEW 声明、且属于同一 scene_ref 的临时人物。
-                valid_existing = (
-                    label.speaker_ref in allowed_speakers
-                    if expected_scene == initial_scene
-                    else new_speakers.get(str(label.speaker_ref)) == expected_scene
-                )
-                if not valid_existing and label.speaker_ref in new_speakers:
-                    valid_existing = new_speakers[str(label.speaker_ref)] == expected_scene
-                if not valid_existing:
-                    issues.append(
-                        ValidationIssue(
-                            (
-                                "old_scene_speaker"
-                                if expected_scene != initial_scene
-                                else "unknown_speaker"
-                            ),
-                            (
-                                f"对白 {label.quote_id} 在切场景后仍引用旧人物 "
-                                f"{label.speaker_ref}；"
-                                "请先用 NEW + new_speakers 在新场景重新声明"
-                                if expected_scene != initial_scene
-                                else f"对白 {label.quote_id} 引用了未知说话人 {label.speaker_ref}"
-                            ),
-                            label.quote_id,
-                        )
-                    )
-                    continue
-            elif label.assignment is Assignment.NEW:
-                if label.speaker_ref not in new_speakers:
-                    issues.append(
-                        ValidationIssue(
-                            "undeclared_new_speaker",
-                            f"对白 {label.quote_id} 使用了未声明的临时人物 {label.speaker_ref}",
-                            label.quote_id,
-                        )
-                    )
-                    continue
-                if new_speakers[str(label.speaker_ref)] != label.scene_ref:
-                    issues.append(
-                        ValidationIssue(
-                            "speaker_scene_mismatch",
-                            f"临时人物 {label.speaker_ref} 属于其它场景",
-                            label.quote_id,
-                        )
-                    )
-                    continue
+        speaker_issue = _speaker_issue(label, initial_scene, allowed_speakers, new_speakers)
+        if speaker_issue:
+            issues.append(speaker_issue)
+            continue
         if allowed_evidence:
             unknown_evidence = [ref for ref in label.evidence_refs if ref not in allowed_evidence]
             if unknown_evidence:
-                issues.append(
-                    ValidationIssue(
-                        "unknown_evidence",
-                        f"对白 {label.quote_id} 引用了未发送的证据：{'、'.join(unknown_evidence)}",
-                        label.quote_id,
-                    )
+                add_issue(
+                    "unknown_evidence",
+                    f"对白 {label.quote_id} 引用了未发送的证据：{'、'.join(unknown_evidence)}",
+                    label.quote_id,
                 )
                 continue
         accepted.append(label)
 
     missing = sorted(allowed_quotes - seen_quotes)
     if missing:
-        issues.append(
-            ValidationIssue(
-                "missing_targets",
-                f"有 {len(missing)} 条目标对白没有标签：{'、'.join(missing[:5])}",
-            )
+        add_issue(
+            "missing_targets", f"有 {len(missing)} 条目标对白没有标签：{'、'.join(missing[:5])}"
         )
 
     for quote_id in output.needs_context:
         if quote_id not in allowed_quotes:
-            issues.append(
-                ValidationIssue(
-                    "unknown_needs_context",
-                    f"needs_context 引用了未发送的对白：{quote_id}",
-                    quote_id,
-                )
+            add_issue(
+                "unknown_needs_context", f"needs_context 引用了未发送的对白：{quote_id}", quote_id
             )
 
     codes = tuple(dict.fromkeys(issue.code for issue in issues))
@@ -644,13 +576,4 @@ def parse_and_validate(
     output, first_warnings = repair_declared_first_speakers(output, targets)
     warnings.extend(first_warnings)
     report = validate_output(output, targets)
-    if not warnings:
-        return report
-    return ValidationReport(
-        ok=report.ok,
-        output=report.output,
-        issues=report.issues,
-        accepted_labels=report.accepted_labels,
-        warnings=tuple(warnings),
-        _codes=report._codes,
-    )
+    return replace(report, warnings=tuple(warnings)) if warnings else report

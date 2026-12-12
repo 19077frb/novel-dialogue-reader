@@ -8,7 +8,7 @@ user can inspect, disable, or move a closing point before rescanning.
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -56,7 +56,7 @@ def detect_auto_close_suggestions(canonical_text: str) -> tuple[AutoCloseSuggest
             stack.pop()
 
     suggestions: list[AutoCloseSuggestion] = []
-    for opening_cp in sorted(stack):
+    for opening_cp in stack:
         close_cp = _paragraph_end(canonical_text, opening_cp)
         if close_cp <= opening_cp + 1:
             continue
@@ -77,7 +77,7 @@ def detect_auto_close_suggestions(canonical_text: str) -> tuple[AutoCloseSuggest
                 reason="开引号未在本段或后续段落闭合，且下一处引号是开引号。",
             )
         )
-    return tuple(sorted(suggestions, key=lambda item: item.opening_cp))
+    return tuple(suggestions)  # 已按开引号位置生成。
 
 
 def upsert_suggestions(
@@ -87,16 +87,16 @@ def upsert_suggestions(
 ) -> int:
     """Persist newly detected suggestions while preserving user-edited rows."""
 
-    existing = {
-        row.opening_cp: row
-        for row in session.execute(
-            select(QuoteNormalization).where(QuoteNormalization.book_version_id == version_id)
-        ).scalars()
-    }
+    existing = set(
+        session.scalars(
+            select(QuoteNormalization.opening_cp).where(
+                QuoteNormalization.book_version_id == version_id
+            )
+        )
+    )
     created = 0
     for suggestion in suggestions:
-        row = existing.get(suggestion.opening_cp)
-        if row is not None:
+        if suggestion.opening_cp in existing:
             continue
         session.add(
             QuoteNormalization(
@@ -115,7 +115,7 @@ def upsert_suggestions(
     return created
 
 
-def active_close_points(rows: Sequence[QuoteNormalization]) -> tuple[AutoClosePoint, ...]:
+def active_close_points(rows: Iterable[QuoteNormalization]) -> tuple[AutoClosePoint, ...]:
     return tuple(
         AutoClosePoint(
             opening_cp=row.opening_cp,

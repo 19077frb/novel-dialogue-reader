@@ -42,6 +42,7 @@ from .normalization import active_close_points
 from .scanner import SCANNER_VERSION, AutoClosePoint, ScanLimits, scan_quotes
 
 CONTEXT_WINDOW_CP = 120
+_DELIMITERS = {pair.name: (pair.opening, pair.closing) for pair in DELIMITER_PAIRS}
 
 
 @dataclass
@@ -60,6 +61,16 @@ def canonical_text_of(settings: Settings, version) -> str:  # noqa: ANN001
     return load_canonical_text(settings, version)
 
 
+def load_active_close_points(session: Session, version_id: str) -> tuple[AutoClosePoint, ...]:
+    rows = session.scalars(
+        select(QuoteNormalization).where(
+            QuoteNormalization.book_version_id == version_id,
+            QuoteNormalization.status == QuoteNormalizationStatus.ACTIVE,
+        )
+    )
+    return active_close_points(rows)
+
+
 def scan_and_store(
     session: Session,
     settings: Settings,
@@ -74,13 +85,7 @@ def scan_and_store(
 
     text = canonical_text if canonical_text is not None else canonical_text_of(settings, version)
     if auto_close_points is None:
-        rows = session.execute(
-            select(QuoteNormalization).where(
-                QuoteNormalization.book_version_id == version.id,
-                QuoteNormalization.status == QuoteNormalizationStatus.ACTIVE,
-            )
-        ).scalars()
-        auto_close_points = active_close_points(rows)
+        auto_close_points = load_active_close_points(session, version.id)
     result = scan_quotes(
         text,
         book_version_id=version.id,
@@ -111,11 +116,7 @@ def scan_and_store(
     session.execute(delete(Gap).where(Gap.book_version_id == version.id))
     session.flush()
 
-    chapters = list(
-        session.execute(
-            select(Chapter).where(Chapter.book_version_id == version.id).order_by(Chapter.ordinal)
-        ).scalars()
-    )
+    chapters = _chapters(session, version.id)
     chapter_starts = [chapter.start_cp for chapter in chapters]
     ordered_chapters = all(
         left.end_cp <= right.start_cp for left, right in zip(chapters, chapters[1:], strict=False)
@@ -136,29 +137,15 @@ def scan_and_store(
     for quote in scanned_quotes:
         row = existing_quotes.get(quote.start_cp)
         if row is None:
-            row = Quote(
-                id=quote.quote_id,
-                book_version_id=version.id,
-                chapter_id=chapter_id_for(quote.start_cp),
-                start_cp=quote.start_cp,
-                end_cp=quote.end_cp,
-                delimiter=quote.delimiter,
-                nesting_depth=quote.nesting_depth,
-                parent_quote_id=None,
-                utterance_id=None,
-                scanner_version=scanner_version,
-                kind_hint=quote.kind_hint,
-                normalized=quote.normalized,
-            )
+            row = Quote(id=quote.quote_id, book_version_id=version.id, start_cp=quote.start_cp)
             session.add(row)
-        else:
-            row.end_cp = quote.end_cp
-            row.delimiter = quote.delimiter
-            row.nesting_depth = quote.nesting_depth
-            row.scanner_version = scanner_version
-            row.kind_hint = quote.kind_hint
-            row.normalized = quote.normalized
-            row.chapter_id = chapter_id_for(quote.start_cp)
+        row.end_cp = quote.end_cp
+        row.delimiter = quote.delimiter
+        row.nesting_depth = quote.nesting_depth
+        row.scanner_version = scanner_version
+        row.kind_hint = quote.kind_hint
+        row.normalized = quote.normalized
+        row.chapter_id = chapter_id_for(quote.start_cp)
         rows_by_quote_id[quote.quote_id] = row
     session.flush()
     for quote in scanned_quotes:
@@ -206,21 +193,15 @@ def scan_and_store(
     # 候选/Gap 变更后立刻失效窗口材料缓存，保证后续读取不使用旧数据。
     invalidate_version(version.id)
 
-    warnings = tuple(
-        ScanWarningOut(
-            code=warning.code,
-            position_cp=warning.position_cp,
-            delimiter=warning.delimiter,
-            detail=warning.detail,
-        )
-        for warning in result.warnings
-    )
     return ScanOutcome(
         scanner_version=scanner_version,
         quotes=len(result.quotes),
-        top_level_quotes=sum(1 for quote in result.quotes if quote.nesting_depth == 0),
+        top_level_quotes=result.stats["top_level_quotes"],
         gaps=len(gaps),
-        warnings=warnings,
+        warnings=tuple(
+            ScanWarningOut.model_validate(warning, from_attributes=True)
+            for warning in result.warnings
+        ),
         stats=result.stats,
     )
 
@@ -234,8 +215,7 @@ def _chapters(session: Session, version_id: str) -> list[Chapter]:
 
 
 def _quote_out(quote: Quote, text: str, chapter: Chapter | None) -> QuoteOut:
-    opening = _opening_of(quote)
-    closing = _closing_of(quote)
+    opening, closing = _DELIMITERS.get(quote.delimiter, ("", ""))
     return QuoteOut(
         quote_id=quote.id,
         book_version_id=quote.book_version_id,
@@ -258,20 +238,6 @@ def _quote_out(quote: Quote, text: str, chapter: Chapter | None) -> QuoteOut:
         scanner_version=quote.scanner_version,
         normalized=quote.normalized,
     )
-
-
-def _opening_of(quote: Quote) -> str:
-    for pair in DELIMITER_PAIRS:
-        if pair.name == quote.delimiter:
-            return pair.opening
-    return ""
-
-
-def _closing_of(quote: Quote) -> str:
-    for pair in DELIMITER_PAIRS:
-        if pair.name == quote.delimiter:
-            return pair.closing
-    return ""
 
 
 def _gap_out(gap: Gap, text: str) -> GapOut:

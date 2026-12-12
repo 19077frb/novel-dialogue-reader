@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from integration.test_expression_pipeline import StageAdapter, prepare
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from integration.test_jobs import _create_job, _fake_profile, _import, _run_with_fake
 from integration.test_roster_pipeline import fixed, primary, run
 from integration.test_roster_pipeline import prepare as prepare_roster
@@ -45,10 +46,9 @@ def dialogue(client, key, **kwargs):
 def test_dialogue_admission_success_and_control_are_correlated(fake_provider_client, caplog):
     caplog.set_level(logging.INFO, logger="ndr.diagnostics")
     client = fake_provider_client
-    job, factory = dialogue(client, "diagnostic-success")
+    job, _ = dialogue(client, "diagnostic-success")
     adapter = StageAdapter(["林舟"])
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job["id"],
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and len(adapter.calls) == 1
     rows = events(caplog, job["id"])
     admitted = next(row for row in rows if row["event"] == "job_admitted")
@@ -83,8 +83,7 @@ def test_returned_receipt_recovery_logs_zero_new_dispatch(
         raise RuntimeError("secret prompt and novel text")
 
     monkeypatch.setattr(scheduler, "_apply_payload", broken)
-    first = scheduler.run_job(factory, client.app.state.settings, job_id=job["id"],
-                              adapter_factory=lambda *_: adapter)
+    first = run_with_adapter(client, job["id"], adapter)
     assert first.state is JobState.FAILED
     failures = [row for row in events(caplog, job["id"]) if row["event"] == "task_failure"]
     assert failures and "secret prompt" not in json.dumps(failures)
@@ -92,8 +91,7 @@ def test_returned_receipt_recovery_logs_zero_new_dispatch(
     with transaction(factory) as session:
         session.get(Job, job["id"]).state = JobState.QUEUED
     caplog.clear()
-    second = scheduler.run_job(factory, client.app.state.settings, job_id=job["id"],
-                               adapter_factory=lambda *_: adapter)
+    second = run_with_adapter(client, job["id"], adapter)
     assert second.state is JobState.COMPLETED and len(adapter.calls) == 1 + rounds and second.calls == 0
     rows = events(caplog, job["id"])
     assert any(row["event"] == "dialogue_call_restored" and row["restored"]
@@ -116,8 +114,7 @@ def test_provider_failure_and_bounded_retry_have_safe_reasons(
     adapter = FakeProviderAdapter(script=[ProviderError(
         kind, "private provider response", details={"status_code": 429, "body": "private body"},
     )])
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job["id"],
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     rows = events(caplog, job["id"])
     returned = next(row for row in rows if row["event"] == "dialogue_call_returned")
     assert returned["usage_unknown"]
@@ -246,8 +243,7 @@ def test_logging_failure_preserves_task_state_and_call_count(fake_provider_clien
 
     monkeypatch.setattr(diagnostics, "_write", broken)
     adapter = StageAdapter(["林舟"])
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job["id"],
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and len(adapter.calls) == 1
     with factory() as session:
         assert session.get(Job, job["id"]).state is JobState.COMPLETED

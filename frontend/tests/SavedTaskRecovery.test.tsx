@@ -6,7 +6,10 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { SavedTaskRecovery } from '../src/components/SavedTaskRecovery'
 
 const mocks = vi.hoisted(() => ({ books: vi.fn(), batches: vi.fn(), singles: vi.fn() }))
-vi.mock('../src/api/books', () => ({ fetchBooks: mocks.books, queryKeys: { books: () => ['books'] } }))
+vi.mock(import('../src/api/books'), async original => ({
+  queryKeys: (await original()).queryKeys,
+  fetchBooks: mocks.books,
+}))
 vi.mock('../src/components/BatchProcessor', () => ({ restoreSavedBatches: mocks.batches }))
 vi.mock('../src/processing/singleWorkflow', () => ({ restoreSavedSingles: mocks.singles }))
 

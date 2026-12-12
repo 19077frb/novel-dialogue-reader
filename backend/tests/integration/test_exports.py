@@ -18,12 +18,9 @@ import zipfile
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import (
-    create_fake_profile,
-    import_sample,
-    run_deterministic_job,
-    session_scope,
-)
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.corrections import run_deterministic_job
+from fixtures.database import session_scope
 from fixtures.epub_factory import build_epub, ruby_and_image_spec
 from ndr.config import Settings
 from ndr.exports.validation import check_epub
@@ -313,7 +310,6 @@ def test_validate_exports_cli_reports_tool_status_truthfully(
     html = _export(fake_provider_client, book_id, preview["snapshot_id"], "html", key="k-cli-html")
     epub = _export(fake_provider_client, book_id, preview["snapshot_id"], "epub", key="k-cli-epub")
 
-    from fixtures.corrections import session_scope
     from ndr.storage.models import ExportArtifact
     from ndr.storage.paths import resolve_within
     from ndr.storage.transactions import transaction

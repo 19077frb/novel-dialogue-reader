@@ -4,6 +4,7 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import select
 
+from fixtures.api import create_fake_profile, import_sample
 from ndr.characters.facts import read_identity_records
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs.roster import run_character_roster_job
@@ -15,31 +16,13 @@ from ndr.storage.run_archive import decode_archive, encode_archive
 
 
 def prepare(client, *, api_options=None, **budget):
-    data = client.post(
-        "/api/books/import",
-        files={
-            "file": (
-                "roster.txt",
-                "第一章\n林舟说：「你好。」\n陆欣说：「再见。」".encode(),
-                "text/plain",
-            ),
-        },
-    ).json()["data"]
+    data = import_sample(client, "第一章\n林舟说：「你好。」\n陆欣说：「再见。」", filename="roster.txt")
     chapter = client.get(f"/api/books/{data['book_id']}/chapters").json()["data"][0]
-    profile = client.post(
-        "/api/model-profiles",
-        json={
-            "name": "isolated",
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": "fake",
-            "credential_mode": "none",
-        },
-    ).json()["data"]
+    profile_id = create_fake_profile(client, name="isolated", model="fake")
     job = client.post(
         f"/api/books/{data['book_id']}/chapters/{chapter['id']}/character-roster/analyze",
         json={
-            "profile_id": profile["id"], "idempotency_key": "repair", "run_now": False,
+            "profile_id": profile_id, "idempotency_key": "repair", "run_now": False,
             **(api_options or {}),
         },
     ).json()["data"]

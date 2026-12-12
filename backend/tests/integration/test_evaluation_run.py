@@ -17,11 +17,11 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import CredentialMode
 from ndr.evaluation.runner import RunOptions, build_report, write_report
 from ndr.llm.adapters.fake import FakeProviderAdapter as FakeProvider
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.migrate import run_migrations
 from ndr.storage.models import BookCharacter, Job, ModelProfile
 from ndr.storage.transactions import transaction
@@ -56,23 +56,18 @@ def _fake_profile_settings(tmp_path: Path) -> tuple[Settings, str]:
         fake_provider_labels="unknown",
     )
     run_migrations(settings)
-    engine = create_db_engine(settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            profile = ModelProfile(
-                name="评测用 FakeProvider",
-                protocol="fake-provider",
-                base_url="http://127.0.0.1:1",
-                model="fake-model",
-                params_json="{}",
-                credential_mode=CredentialMode.NONE,
-            )
-            session.add(profile)
-            session.flush()
-            profile_id = profile.id
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, transaction(factory) as session:
+        profile = ModelProfile(
+            name="评测用 FakeProvider",
+            protocol="fake-provider",
+            base_url="http://127.0.0.1:1",
+            model="fake-model",
+            params_json="{}",
+            credential_mode=CredentialMode.NONE,
+        )
+        session.add(profile)
+        session.flush()
+        profile_id = profile.id
     return settings, profile_id
 
 
@@ -156,27 +151,23 @@ def test_allow_live_with_offline_provider_verifies_pipeline(tmp_path: Path, mode
     assert report["usage_total"]["calls"] == 2  # 人物及对白各一次
     assert book["model_config"]["model"] == "fake-model"
     assert book["model_config"]["params"]["thinking"]["type"] == "disabled"
-    engine = create_db_engine(settings)
-    try:
-        with create_session_factory(engine)() as session:
-            characters = list(session.scalars(select(BookCharacter)))
-            assert characters and all(not c.user_confirmed for c in characters)
-            jobs = list(session.scalars(select(Job)))
-            dialogue = next(j for j in jobs if j.kind.value == "INFERENCE")
-            assert json.loads(dialogue.range_json)["chapter_id"]
-            assert json.loads(dialogue.budget_json)["max_recheck_rounds"] == 0
-            assert json.loads(dialogue.budget_json)["max_input_tokens"] == 200000
-            assert json.loads(dialogue.budget_json)["max_output_tokens"] == 20000
-            assert json.loads(dialogue.budget_json)["max_format_retries"] == 1
-            assert json.loads(dialogue.range_json)["reading_mode"] == mode
-            for job in jobs:
-                if job.profile_snapshot_json:
-                    assert (
-                        json.loads(job.profile_snapshot_json)["params"]["thinking"]["type"]
-                        == "disabled"
-                    )
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, factory() as session:
+        characters = list(session.scalars(select(BookCharacter)))
+        assert characters and all(not c.user_confirmed for c in characters)
+        jobs = list(session.scalars(select(Job)))
+        dialogue = next(j for j in jobs if j.kind.value == "INFERENCE")
+        assert json.loads(dialogue.range_json)["chapter_id"]
+        assert json.loads(dialogue.budget_json)["max_recheck_rounds"] == 0
+        assert json.loads(dialogue.budget_json)["max_input_tokens"] == 200000
+        assert json.loads(dialogue.budget_json)["max_output_tokens"] == 20000
+        assert json.loads(dialogue.budget_json)["max_format_retries"] == 1
+        assert json.loads(dialogue.range_json)["reading_mode"] == mode
+        for job in jobs:
+            if job.profile_snapshot_json:
+                assert (
+                    json.loads(job.profile_snapshot_json)["params"]["thinking"]["type"]
+                    == "disabled"
+                )
 
 
 def test_full_window_rounds_include_all_dialogues_and_usage(tmp_path, monkeypatch):

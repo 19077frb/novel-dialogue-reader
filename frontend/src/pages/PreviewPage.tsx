@@ -501,8 +501,7 @@ export default function PreviewPage() {
     <section className="card ndr-preview-usage" id="processing-usage" tabIndex={-1} data-testid="preview-usage">
       <h2>用量</h2>
       {usage.isPending && <p className="hint">正在读取用量…</p>}
-      {usage.isError && <ReadErrorNotice label="用量读取失败" error={usage.error}
-        retrying={usage.isFetching} onRetry={() => void usage.refetch()} />}
+      {usage.isError && <ReadErrorNotice label="用量读取失败" query={usage} />}
       {usage.data && <UsageSummary usage={usage.data} currentJob={currentJob} expandDetails={hash === 'processing-usage'} />}
     </section>
   )
@@ -526,24 +525,13 @@ export default function PreviewPage() {
       </header>
 
       {book.isError && (
-        <ReadErrorNotice
-          label="书籍读取失败"
-          error={book.error}
-          retrying={book.isFetching}
-          onRetry={() => void book.refetch()}
-        />
+        <ReadErrorNotice label="书籍读取失败" query={book} />
       )}
       {chapters.isError && (
-        <ReadErrorNotice
-          label="目录读取失败"
-          error={chapters.error}
-          retrying={chapters.isFetching}
-          onRetry={() => void chapters.refetch()}
-        />
+        <ReadErrorNotice label="目录读取失败" query={chapters} />
       )}
 
-      {profiles.isError && <ReadErrorNotice label="模型配置读取失败" error={profiles.error}
-        retrying={profiles.isFetching} onRetry={() => void profiles.refetch()} />}
+      {profiles.isError && <ReadErrorNotice label="模型配置读取失败" query={profiles} />}
 
       <ProcessingFlow steps={steps} current={currentStep} onChange={goToStep}
         running={Boolean(singleProgress?.running || batchProgress.running)} />
@@ -637,8 +625,7 @@ export default function PreviewPage() {
         {range.chapterId && (
           <>
             {estimateQuery.isFetching && <p className="hint" role="status">正在生成窗口预览…</p>}
-            {estimateQuery.isError && <ReadErrorNotice label="窗口预览失败" error={estimateQuery.error}
-              retrying={estimateQuery.isFetching} onRetry={() => void estimateQuery.refetch()} />}
+            {estimateQuery.isError && <ReadErrorNotice label="窗口预览失败" query={estimateQuery} />}
             {estimate && (estimate.windows?.length ?? 0) > 0 && <WindowPicker
               windows={estimate.windows ?? []} selectedIds={selectedWindowIds}
               onChange={ids => { selectionTouchedRef.current = true; setSelectedWindowIds(ids) }} disabled={jobMutation.isPending || estimateQuery.isFetching}
@@ -744,8 +731,7 @@ export default function PreviewPage() {
           </p>
         )}
         {!range.chapterId && estimateQuery.isError && (
-          <ReadErrorNotice label="本地估算失败" error={estimateQuery.error}
-            retrying={estimateQuery.isFetching} onRetry={() => void estimateQuery.refetch()} />
+          <ReadErrorNotice label="本地估算失败" query={estimateQuery} />
         )}
         {notice && (
           <p className="hint" data-testid="preview-notice">
@@ -766,8 +752,6 @@ export default function PreviewPage() {
           bookVersionId={book.data?.active_version_id}
           chapters={chapters.data ?? []}
           profiles={availableProfiles ?? []}
-          showConfiguration
-          showQueueLink={false}
           onFinished={() => {
             void queryClient.invalidateQueries({ queryKey: ['window-preview', bookId] })
             void queryClient.invalidateQueries({ queryKey: ['annotations'] })
@@ -887,12 +871,9 @@ export default function PreviewPage() {
           </div>
         )}
 
-        {content.isError && <ReadErrorNotice label="正文读取失败" error={content.error}
-          retrying={content.isFetching} onRetry={() => void content.refetch()} />}
-        {quotes.isError && <ReadErrorNotice label="对白读取失败" error={quotes.error}
-          retrying={quotes.isFetching} onRetry={() => void quotes.refetch()} />}
-        {annotations.isError && <ReadErrorNotice label="标注读取失败" error={annotations.error}
-          retrying={annotations.isFetching} onRetry={() => void annotations.refetch()} />}
+        {content.isError && <ReadErrorNotice label="正文读取失败" query={content} />}
+        {quotes.isError && <ReadErrorNotice label="对白读取失败" query={quotes} />}
+        {annotations.isError && <ReadErrorNotice label="标注读取失败" query={annotations} />}
         <div
           className="ndr-reader-content ndr-preview-document"
           data-testid="preview-document"

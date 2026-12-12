@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.database import session_scope
 from fixtures.epub_factory import Document, EpubSpec, build_epub
 from ndr.app import create_app
 from ndr.characters.service import store_roster_candidates
@@ -15,7 +17,6 @@ from ndr.jobs.roster import run_character_roster_job
 from ndr.jobs.scheduler import run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.llm.schemas import RosterOutput
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     BookCharacter,
     BookVersion,
@@ -32,9 +33,7 @@ def test_automatic_profile_keeps_full_name_and_missing_description(
     fake_provider_client, allow, description,
 ):
     client = fake_provider_client
-    data = client.post("/api/books/import", files={
-        "file": ("short-name.txt", "第一章\n陈小舟说：「小舟是我。」".encode(), "text/plain"),
-    }).json()["data"]
+    data = import_sample(client, "第一章\n陈小舟说：「小舟是我。」", filename="short-name.txt")
     with transaction(client.app.state.session_factory) as session:
         version = session.get(BookVersion, data["book_version_id"])
         chapter = session.scalar(select(Chapter).where(Chapter.book_version_id == version.id))
@@ -69,9 +68,7 @@ def test_automatic_profile_keeps_full_name_and_missing_description(
 
 def test_successful_roster_analysis_advances_placeholder_and_existing_revision(migrated_client):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("revision.txt", "第一章\n「你好。」".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, "第一章\n「你好。」", filename="revision.txt")
     base = f"/api/books/{imported['book_id']}"
     chapter_id = client.get(f"{base}/chapters").json()["data"][0]["id"]
     path = f"{base}/chapters/{chapter_id}/character-roster"
@@ -103,9 +100,7 @@ def test_successful_roster_analysis_advances_placeholder_and_existing_revision(m
 @pytest.mark.parametrize("analyzed", [False, True])
 def test_manual_roster_candidates_survive_save_reload_and_reconfirmation(migrated_client, analyzed):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("manual.txt", "第一章\n「你好。」".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, "第一章\n「你好。」", filename="manual.txt")
     base = f"/api/books/{imported['book_id']}"
     chapter_id = client.get(f"{base}/chapters").json()["data"][0]["id"]
     if analyzed:
@@ -173,9 +168,7 @@ def test_manual_roster_candidates_survive_save_reload_and_reconfirmation(migrate
 
 def test_legacy_confirmed_roster_restores_missing_manual_candidate_without_db_write(migrated_client):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("legacy.txt", "第一章\n「你好。」".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, "第一章\n「你好。」", filename="legacy.txt")
     base = f"/api/books/{imported['book_id']}"
     chapter_id = client.get(f"{base}/chapters").json()["data"][0]["id"]
     path = f"{base}/chapters/{chapter_id}/character-roster"
@@ -211,9 +204,7 @@ def test_legacy_confirmed_roster_restores_missing_manual_candidate_without_db_wr
 
 def test_manual_confirmation_rejection_rolls_back_and_unchecked_candidates_stay_out(migrated_client):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("reject.txt", "第一章\n「你好。」".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, "第一章\n「你好。」", filename="reject.txt")
     base = f"/api/books/{imported['book_id']}"
     chapter_id = client.get(f"{base}/chapters").json()["data"][0]["id"]
     path = f"{base}/chapters/{chapter_id}/character-roster"
@@ -238,9 +229,7 @@ def test_manual_confirmation_rejection_rolls_back_and_unchecked_candidates_stay_
 @pytest.mark.parametrize("allow", [False, True])
 def test_background_manual_correction_is_controlled_by_saved_job_setting(migrated_client, allow):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("names.txt", "第一章\n「我是阿库娅。」".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, "第一章\n「我是阿库娅。」", filename="names.txt")
     book_id = imported["book_id"]
     chapter_id = client.get(f"/api/books/{book_id}/chapters").json()["data"][0]["id"]
     with transaction(client.app.state.session_factory) as session:
@@ -253,20 +242,17 @@ def test_background_manual_correction_is_controlled_by_saved_job_setting(migrate
         character_id = character.id
         from ndr.characters.visibility import capture
         capture(character, 0)
-    profile = client.post("/api/model-profiles", json={
-        "name": "fake", "protocol": "fake-provider", "base_url": "http://127.0.0.1:1",
-        "model": "fake", "credential_mode": "none",
-    }).json()["data"]
+    profile_id = create_fake_profile(client, name="fake", model="fake")
     job = client.post(f"/api/books/{book_id}/chapters/{chapter_id}/character-roster/analyze",
-                      json={"profile_id": profile["id"], "idempotency_key": "saved-policy",
+                      json={"profile_id": profile_id, "idempotency_key": "saved-policy",
                             "run_now": False, "allow_overwrite_manual": allow}).json()["data"]
     repeated = client.post(f"/api/books/{book_id}/chapters/{chapter_id}/character-roster/analyze",
-                           json={"profile_id": profile["id"], "idempotency_key": "saved-policy",
+                           json={"profile_id": profile_id, "idempotency_key": "saved-policy",
                                  "run_now": False,
                                  **({"allow_overwrite_manual": True} if allow else {})})
     assert repeated.status_code == 202 and repeated.json()["data"]["id"] == job["id"]
     changed = client.post(f"/api/books/{book_id}/chapters/{chapter_id}/character-roster/analyze",
-                          json={"profile_id": profile["id"], "idempotency_key": "saved-policy",
+                          json={"profile_id": profile_id, "idempotency_key": "saved-policy",
                                 "run_now": False, "allow_overwrite_manual": not allow})
     assert changed.status_code == 409
     adapter = FakeProviderAdapter(script=[{"schema_version": "1.1", "characters": [{
@@ -332,9 +318,7 @@ def test_textless_chapter_completes_without_model_and_persists(
     assert response.status_code == 202, response.text
     data = response.json()["data"]
     base = f"/api/books/{data['book_id']}"
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         chapters = migrated_client.get(f"{base}/chapters").json()["data"]
         if not chapters:
             # Current EPUB parser omits entirely empty files. Older imports may
@@ -357,14 +341,10 @@ def test_textless_chapter_completes_without_model_and_persists(
         # Emulate an obsolete failed/not-complete state.
         with transaction(factory) as session:
             session.get(Chapter, chapter["id"]).dialogue_processed = False
-        profile = migrated_client.post("/api/model-profiles", json={
-            "name": "不可调用的配置", "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1", "model": "fake-model",
-            "credential_mode": "none",
-        }).json()["data"]
+        profile_id = create_fake_profile(migrated_client, name="不可调用的配置")
         for attempt in range(2):
             created = migrated_client.post(f"{endpoint}/analyze", json={
-                "book_version_id": data["book_version_id"], "profile_id": profile["id"],
+                "book_version_id": data["book_version_id"], "profile_id": profile_id,
                 "idempotency_key": f"empty-roster-{attempt}", "run_now": False,
                 "max_input_tokens": 1,
             })
@@ -386,8 +366,6 @@ def test_textless_chapter_completes_without_model_and_persists(
         roster = migrated_client.get(endpoint).json()["data"]
         assert roster["status"] == "CONFIRMED"
         assert roster["pov_character_id"] is None
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize(("text", "completed"), [(" \n\t\n", True), ("本章是没有对白的叙述。\n", False)])
@@ -423,9 +401,7 @@ def test_heading_only_chapters_complete_on_import_and_startup(
     path = f"/api/books/{imported['book_id']}/chapters"
     chapter = migrated_client.get(path).json()["data"][0]
     assert chapter["dialogue_processed"] is completed
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             session.get(Chapter, chapter["id"]).dialogue_processed = False
         # No task creation or model calls are needed to repair legacy status.
@@ -433,22 +409,16 @@ def test_heading_only_chapters_complete_on_import_and_startup(
             assert restarted.get(path).json()["data"][0]["dialogue_processed"] is completed
         with TestClient(create_app(migrated_settings)) as restarted:
             assert restarted.get(path).json()["data"][0]["dialogue_processed"] is completed
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("invalid", ["missing_file", "invalid_range"])
 def test_startup_does_not_complete_unreadable_heading_chapters(
     migrated_client: TestClient, migrated_settings: Settings, invalid: str,
 ) -> None:
-    imported = migrated_client.post("/api/books/import", files={
-        "file": ("chapter.txt", "第一卷 插图\n".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(migrated_client, "第一卷 插图\n", filename="chapter.txt")
     path = f"/api/books/{imported['book_id']}/chapters"
     chapter = migrated_client.get(path).json()["data"][0]
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             row = session.get(Chapter, chapter["id"])
             row.dialogue_processed = False
@@ -458,8 +428,6 @@ def test_startup_does_not_complete_unreadable_heading_chapters(
                 session.get(BookVersion, imported["book_version_id"]).canonical_path = "missing.txt"
         with TestClient(create_app(migrated_settings)) as restarted:
             assert restarted.get(path).json()["data"][0]["dialogue_processed"] is False
-    finally:
-        engine.dispose()
 
 
 def test_roster_analysis_cannot_overwrite_user_confirmed_identity(
@@ -473,78 +441,73 @@ def test_roster_analysis_cannot_overwrite_user_confirmed_identity(
     assert imported.status_code == 202, imported.text
     data = imported.json()["data"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            version = session.get(BookVersion, data["book_version_id"])
-            assert version is not None
-            chapter = session.execute(
-                select(Chapter).where(Chapter.book_version_id == version.id)
-            ).scalars().first()
-            assert chapter is not None
-            confirmed = BookCharacter(
-                book_version_id=version.id,
-                canonical_name="浅村悠太",
-                aliases_json=json.dumps(["悠太"], ensure_ascii=False),
-                description="用户确认的本章主人公",
-                source=CharacterSource.USER,
-                user_confirmed=True,
-                first_seen_cp=chapter.start_cp,
-            )
-            session.add(confirmed)
-            session.flush()
-            confirmed_id = confirmed.id
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        version = session.get(BookVersion, data["book_version_id"])
+        assert version is not None
+        chapter = session.execute(
+            select(Chapter).where(Chapter.book_version_id == version.id)
+        ).scalars().first()
+        assert chapter is not None
+        confirmed = BookCharacter(
+            book_version_id=version.id,
+            canonical_name="浅村悠太",
+            aliases_json=json.dumps(["悠太"], ensure_ascii=False),
+            description="用户确认的本章主人公",
+            source=CharacterSource.USER,
+            user_confirmed=True,
+            first_seen_cp=chapter.start_cp,
+        )
+        session.add(confirmed)
+        session.flush()
+        confirmed_id = confirmed.id
 
-            output = RosterOutput.model_validate(
-                {
-                    "schema_version": "1.0",
-                    "characters": [
-                        {
-                            "temp_ref": "C1",
-                            "name": "悠太",
-                            "aliases": ["错误别名"],
-                            "description": "模型生成的冲突说明",
-                            "evidence_refs": ["L1"],
-                            "pov_candidate": True,
-                        },
-                        {
-                            "temp_ref": "C2",
-                            "name": "浅村悠太（本章第一人称叙述者，书店店员）",
-                            "aliases": [],
-                            "description": "同一人物的另一种模型说明",
-                            "evidence_refs": ["L2"],
-                            "pov_candidate": False,
-                        },
-                    ],
-                }
-            )
-            roster = store_roster_candidates(
-                session,
-                version=version,
-                chapter=chapter,
-                output=output,
-                job_id=None,
-            )
-            record = json.loads(roster.candidates_json)[0]
-            assert len(json.loads(roster.candidates_json)) == 1
-            assert record["evidence_refs"] == ["L1", "L2"]
+        output = RosterOutput.model_validate(
+            {
+                "schema_version": "1.0",
+                "characters": [
+                    {
+                        "temp_ref": "C1",
+                        "name": "悠太",
+                        "aliases": ["错误别名"],
+                        "description": "模型生成的冲突说明",
+                        "evidence_refs": ["L1"],
+                        "pov_candidate": True,
+                    },
+                    {
+                        "temp_ref": "C2",
+                        "name": "浅村悠太（本章第一人称叙述者，书店店员）",
+                        "aliases": [],
+                        "description": "同一人物的另一种模型说明",
+                        "evidence_refs": ["L2"],
+                        "pov_candidate": False,
+                    },
+                ],
+            }
+        )
+        roster = store_roster_candidates(
+            session,
+            version=version,
+            chapter=chapter,
+            output=output,
+            job_id=None,
+        )
+        record = json.loads(roster.candidates_json)[0]
+        assert len(json.loads(roster.candidates_json)) == 1
+        assert record["evidence_refs"] == ["L1", "L2"]
 
-            assert record["character_id"] == confirmed_id
-            assert record["canonical_name"] == "浅村悠太"
-            assert record["aliases"] == ["悠太"]
-            assert record["description"] == "用户确认的本章主人公"
-            assert record["pov_candidate"] is True
+        assert record["character_id"] == confirmed_id
+        assert record["canonical_name"] == "浅村悠太"
+        assert record["aliases"] == ["悠太"]
+        assert record["description"] == "用户确认的本章主人公"
+        assert record["pov_candidate"] is True
 
-            persisted = session.get(BookCharacter, confirmed_id)
-            assert persisted is not None
-            assert persisted.canonical_name == "浅村悠太"
-            assert json.loads(persisted.aliases_json) == ["悠太"]
-            assert persisted.description == "用户确认的本章主人公"
-            assert persisted.source is CharacterSource.USER
-            assert persisted.user_confirmed is True
-    finally:
-        engine.dispose()
+        persisted = session.get(BookCharacter, confirmed_id)
+        assert persisted is not None
+        assert persisted.canonical_name == "浅村悠太"
+        assert json.loads(persisted.aliases_json) == ["悠太"]
+        assert persisted.description == "用户确认的本章主人公"
+        assert persisted.source is CharacterSource.USER
+        assert persisted.user_confirmed is True
 
 
 def test_roster_analysis_runs_offline_with_fake_provider(
@@ -603,12 +566,8 @@ def test_roster_analysis_runs_offline_with_fake_provider(
         allow_fake_provider=True,
         fake_provider_labels="deterministic",
     )
-    engine = create_db_engine(run_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(run_settings) as factory:
         outcome = run_job(factory, run_settings, job_id=job_id)
-    finally:
-        engine.dispose()
     assert outcome.state is JobState.COMPLETED, outcome
     assert outcome.calls == 1
 
@@ -660,17 +619,13 @@ def test_roster_analysis_runs_offline_with_fake_provider(
         },
     )
     assert dialogue.status_code == 202, dialogue.text
-    engine = create_db_engine(run_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(run_settings) as factory:
         dialogue_outcome = run_job(
             factory,
             run_settings,
             job_id=dialogue.json()["data"]["id"],
             adapter_factory=lambda *_: FakeProviderAdapter(labeling_mode="deterministic"),
         )
-    finally:
-        engine.dispose()
     assert dialogue_outcome.state is JobState.COMPLETED, dialogue_outcome
     refreshed_chapter = migrated_client.get(f"/api/books/{book_id}/chapters").json()["data"][0]
     assert refreshed_chapter["dialogue_processed"] is True
@@ -680,20 +635,8 @@ def test_roster_analysis_respects_batch_token_limit(
     migrated_client: TestClient,
     migrated_settings: Settings,
 ) -> None:
-    imported = migrated_client.post(
-        "/api/books/import",
-        files={"file": ("limited.txt", "第一章\n「你好。」".encode(), "text/plain")},
-    ).json()["data"]
-    profile = migrated_client.post(
-        "/api/model-profiles",
-        json={
-            "name": "批量预算测试",
-            "protocol": "fake-provider",
-            "base_url": "http://127.0.0.1:1",
-            "model": "fake-model",
-            "credential_mode": "none",
-        },
-    ).json()["data"]
+    imported = import_sample(migrated_client, "第一章\n「你好。」", filename="limited.txt")
+    profile_id = create_fake_profile(migrated_client, name="批量预算测试")
     chapter = migrated_client.get(
         f"/api/books/{imported['book_id']}/chapters"
     ).json()["data"][0]
@@ -701,7 +644,7 @@ def test_roster_analysis_respects_batch_token_limit(
         f"/api/books/{imported['book_id']}/chapters/{chapter['id']}/character-roster/analyze",
         json={
             "book_version_id": imported["book_version_id"],
-            "profile_id": profile["id"],
+            "profile_id": profile_id,
             "idempotency_key": "roster-budget-1",
             "max_input_tokens": 1,
             "run_now": False,
@@ -714,11 +657,7 @@ def test_roster_analysis_respects_batch_token_limit(
         allow_fake_provider=True,
         fake_provider_labels="deterministic",
     )
-    engine = create_db_engine(run_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(run_settings) as factory:
         outcome = run_job(factory, run_settings, job_id=created["id"])
-    finally:
-        engine.dispose()
     assert outcome.state is JobState.BUDGET_EXHAUSTED
     assert outcome.calls == 0

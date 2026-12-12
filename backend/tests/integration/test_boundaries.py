@@ -9,10 +9,10 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.database import session_scope
 from fixtures.epub_factory import build_epub, ruby_and_image_spec
 from ndr.config import Settings
 from ndr.domain.enums import ExportFormat
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import BookVersion, ExportArtifact
 from ndr.storage.transactions import transaction
 
@@ -72,9 +72,7 @@ def test_resource_route_refuses_tampered_source_path(
     )
     book_id = data["book_id"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             version = session.execute(
                 select(BookVersion).where(BookVersion.book_id == book_id)
@@ -82,8 +80,6 @@ def test_resource_route_refuses_tampered_source_path(
             assert version is not None
             version.source_path = "../outside-data-dir.epub"
         response = migrated_client.get(f"/api/books/{book_id}/resources/r0001")
-    finally:
-        engine.dispose()
 
     assert response.status_code == 409, response.text
     assert response.json()["error"]["code"] == "NOT_FOUND"
@@ -101,9 +97,7 @@ def test_export_download_refuses_path_outside_data_dir(
     assert preview.status_code == 200, preview.text
     snapshot_id = preview.json()["data"]["snapshot_id"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             artifact = ExportArtifact(
                 snapshot_id=snapshot_id,
@@ -120,8 +114,6 @@ def test_export_download_refuses_path_outside_data_dir(
             session.flush()
             artifact_id = artifact.id
         response = migrated_client.get(f"/api/exports/{artifact_id}/download")
-    finally:
-        engine.dispose()
 
     assert response.status_code == 404, response.text
     assert response.json()["error"]["code"] == "NOT_FOUND"

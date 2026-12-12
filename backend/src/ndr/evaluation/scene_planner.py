@@ -7,8 +7,8 @@ import json
 import time
 from dataclasses import asdict
 
-from ..llm.errors import InvalidModelOutput, ProviderError, ProviderErrorKind
 from .scene_plan import validate_scene_plan
+from .trial_attempt import run_attempt, trial_totals, unknown_usage
 
 PLANNER_VERSION = "explicit-scene-planner-1"
 
@@ -130,40 +130,19 @@ async def run_scene_planner(
         "payload": None,
         "plan": None,
     }
+
+    def accept(raw: dict) -> None:
+        plan = validate_scene_plan(raw, tuple(windows))
+        result.update(ok=True, payload=raw, plan=[asdict(node) for node in plan])
+
     for index in range(max_format_retries + 1):
-        raw, usage, can_retry = None, {"total_tokens": None, "unknown": True}, True
-        started = time.perf_counter()
-        try:
-            raw = dict(
-                await adapter.generate_labels(
-                    {
-                        "messages": messages,
-                        "max_tokens": max_tokens,
-                        "max_tokens_override": max_tokens,
-                    }
-                )
-            )
-            usage = raw.pop("_usage", usage)
-            plan = validate_scene_plan(raw, tuple(windows))
-            result.update(ok=True, payload=raw, plan=[asdict(node) for node in plan])
-            record = {"ok": True, "raw": raw, "usage": usage}
-        except (ValueError, InvalidModelOutput) as exc:
-            record = {"ok": False, "raw": raw, "usage": usage, "error": str(exc)}
-        except ProviderError as exc:
-            can_retry = exc.kind is ProviderErrorKind.INVALID_OUTPUT
-            record = {
-                "ok": False,
-                "raw": raw,
-                "usage": exc.details.get("usage", usage),
-                "error": exc.kind.value,
-                "details": exc.details,
-            }
-        record["elapsed_seconds"] = time.perf_counter() - started
+        record, can_retry = await run_attempt(
+            adapter, messages, max_tokens, accept, validation_error=ValueError
+        )
         attempts.append(record)
-        if record["usage"].get("total_tokens") is None or record["usage"].get("unknown", False):
+        if unknown_usage(record):
             result["reconciliation_required"] = True
-            can_retry = False
-        if result["ok"] or not can_retry:
+        if not can_retry:
             break
         if index < max_format_retries:
             messages = [
@@ -182,10 +161,5 @@ async def run_scene_planner(
                     ),
                 },
             ]
-    result["wall_seconds"] = time.perf_counter() - began
-    result["known_tokens"] = sum(r["usage"].get("total_tokens") or 0 for r in attempts)
-    result["unknown_usage_calls"] = sum(
-        r["usage"].get("total_tokens") is None or r["usage"].get("unknown", False) for r in attempts
-    )
-    result["first_pass_ok"] = attempts[0]["ok"]
+    result.update(trial_totals(attempts, began))
     return result

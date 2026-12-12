@@ -68,10 +68,12 @@ export function ContinuousReaderChapter({ bookId, versionId, chapter, readingMod
   return <section className="ndr-continuous-chapter" ref={section} data-testid="continuous-chapter" data-chapter-id={chapter.id}>
     <h1 className="ndr-chapter-heading">{chapter.title}</h1>
     <DocumentRenderer bookId={bookId} nodes={nodes} annotations={showAnnotations ? annotations.data?.items ?? [] : []} pureReading />
-    {annotations.isError && <ReadErrorNotice label="对白标注读取失败" error={annotations.error} retrying={annotations.isFetching} onRetry={() => void annotations.refetch()} testId="continuous-annotations-error" />}
+    {annotations.isError && <ReadErrorNotice label="对白标注读取失败" query={annotations} testId="continuous-annotations-error" />}
     {content.isFetching && <p className="hint" role="status">正在读取后续正文…</p>}
-    {content.isError && <ReadErrorNotice label="后续正文读取失败" error={content.error} retrying={content.isFetching}
-      onRetry={() => void (content.isFetchNextPageError ? content.fetchNextPage() : content.refetch())} testId="continuous-content-error" />}
+    {content.isError && <ReadErrorNotice label="后续正文读取失败" query={content}
+      onRetry={() => void (content.isFetchNextPageError ? content.fetchNextPage() : content.refetch())}
+      testId="continuous-content-error"
+    />}
     {lastChapter && content.isSuccess && !content.hasNextPage && <p className="hint ndr-reader-end" role="status">已到全书末尾</p>}
   </section>
 }

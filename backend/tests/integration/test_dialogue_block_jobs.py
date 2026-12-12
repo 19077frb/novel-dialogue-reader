@@ -4,10 +4,10 @@ from dataclasses import replace
 import pytest
 from test_full_source_jobs import WholeAdapter, create, prepare
 
+from fixtures.jobs import run_with_adapter
 from ndr.context.budget import DIALOGUE_BLOCK_POLICY, POLICY_BY_VERSION
 from ndr.context.service import plan_range
 from ndr.domain.enums import JobState, ReadingMode
-from ndr.jobs.scheduler import run_job
 from ndr.storage.models import BookVersion
 
 TEXT = "开头。\n「甲。」\n「乙。」\n旁白。\n「丙。」\n「丁。」\n结尾。\n"
@@ -41,12 +41,7 @@ def test_estimate_matches_actual_block_windows_with_readonly_boundary_source(
     selected = [estimate["windows"][0]["window_id"]] if selected_only else None
     job = create(client, data, profile, scope=scope, mode=mode, rounds=0, selected=selected)
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     expected_windows = expected_plan.windows[:1] if selected_only else expected_plan.windows
     assert result.calls == len(expected_windows) == len(adapter.calls)
@@ -68,11 +63,6 @@ def test_estimate_matches_actual_block_windows_with_readonly_boundary_source(
     # Q references are local to each call; the server maps them to distinct targets.
     assert estimate["target_count"] == 4
     paid_calls = len(adapter.calls)
-    resumed = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    resumed = run_with_adapter(client, job["id"], adapter)
     assert resumed.state is JobState.COMPLETED
     assert len(adapter.calls) == paid_calls

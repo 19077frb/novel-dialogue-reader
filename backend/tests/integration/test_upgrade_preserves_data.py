@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import (
     AnnotationSource,
@@ -36,9 +37,7 @@ def test_rerunning_migrations_keeps_books_annotations_and_queue(
     assert response.status_code == 202, response.text
     data = response.json()["data"]
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             quote = (
                 session.execute(
@@ -120,5 +119,3 @@ def test_rerunning_migrations_keeps_books_annotations_and_queue(
             f"/api/books/{data['book_id']}/quotes?limit=5"
         ).json()["data"]["items"]
         assert quotes and quotes[0]["delimited_text"] == "「雨停了。」"
-    finally:
-        engine.dispose()

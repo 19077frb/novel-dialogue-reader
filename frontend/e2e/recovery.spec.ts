@@ -1,8 +1,7 @@
-import { revealProfile } from './profiles'
-import { expect, test, type Page } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
 
+import { importFile, openPreview } from './books'
+import { createProfile } from './profiles'
 import { confirmChapterRoster, selectAllChapterWindows } from './roster'
 
 /**
@@ -12,67 +11,14 @@ import { confirmChapterRoster, selectAllChapterWindows } from './roster'
  * （`NDR_ALLOW_FAKE_PROVIDER=1`），**不访问任何真实服务**。
  * 进程重启后的恢复扫描由 `backend/tests/integration/test_recovery.py` 覆盖（E2E 无法重启 webServer）。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
-async function createProfile(
-  page: Page,
-  input: {
-    name: string
-    protocol?: string
-    model?: string
-    credentialMode?: 'session' | 'none'
-    apiKey?: string
-    params?: string
-  },
-) {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(input.name)
-  await page.selectOption('[data-testid=profile-protocol]', input.protocol ?? 'fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill(input.model ?? 'fake-model')
-  await page.getByTestId('credential-mode-session').check()
-  if (input.credentialMode === 'none') {
-    await page.getByTestId('credential-mode-none').check()
-  }
-  if (input.apiKey) {
-    await page.getByTestId('profile-api-key').fill(input.apiKey)
-  }
-  const created = page.waitForResponse(response => response.url().endsWith('/api/model-profiles') && response.request().method() === 'POST')
-  await page.getByTestId('profile-save').click()
-  const profile = (await (await created).json()).data
-  if (input.params) {
-    const patched = await page.request.patch(`/api/model-profiles/${profile.id}`, { data: { params: JSON.parse(input.params) } })
-    expect(patched.ok()).toBeTruthy()
-  }
-  await revealProfile(page, input.name)
-}
-
-async function openPreview(page: Page, title = 'sample-utf8') {
-  await page.goto('/library')
-  await page
-    .locator('[data-testid=book-card]', { hasText: title })
-    .getByRole('link', { name: '开始阅读' })
-    .click()
-  await page.getByRole('link', { name: '预览与处理' }).click()
-  await expect(page).toHaveURL(/\/books\/[^/]+\/preview/)
-}
-
-async function importFile(page: Page, fileName: string) {
-  await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  await page.click('[data-testid=import-submit]')
-  await expect(page.getByTestId('import-result')).toContainText('导入完成')
-}
-
 test.describe('预算与故障恢复', () => {
   test('预算到顶：不发调用、提示「用新预算重新处理」，提高预算后显式重算可完成', async ({
     page,
   }) => {
     const profileName = '预算到顶提供方'
-    await createProfile(page, { name: profileName })
+    await createProfile(page, { name: profileName, credentialMode: 'session' })
     await importFile(page, 'sample-utf8.txt')
-    await openPreview(page)
+    await openPreview(page, 'sample-utf8')
     await page
       .getByTestId('preview-profile')
       .selectOption({ label: `${profileName} · fake-model` })
@@ -107,7 +53,7 @@ test.describe('预算与故障恢复', () => {
     const profileName = '缺密钥提供方'
     const rosterProfileName = '缺密钥人物提供方'
     // 人物名单先用离线提供方确认：要验证的是标注任务在缺 Key 时如实失败。
-    await createProfile(page, { name: rosterProfileName, model: 'fake-model' })
+    await createProfile(page, { name: rosterProfileName, model: 'fake-model', credentialMode: 'session' })
     await createProfile(page, {
       name: profileName,
       protocol: 'chat-completions-compatible',
@@ -142,7 +88,8 @@ test.describe('预算与故障恢复', () => {
     await createProfile(page, {
       name: profileName,
       model: 'fake-model-timeout',
-      params: JSON.stringify({ script: 'timeout_once' }),
+      credentialMode: 'session',
+      params: { script: 'timeout_once' },
     })
     await importFile(page, 'original-sample.epub')
     await openPreview(page, '原创 ruby/插图样例')

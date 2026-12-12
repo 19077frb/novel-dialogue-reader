@@ -1,8 +1,7 @@
-import { revealProfile } from './profiles'
-import { expect, test, type Page } from '@playwright/test'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
 
+import { importFile, openPreview, submitImport } from './books'
+import { createFakeProfile } from './profiles'
 import { confirmChapterRoster, selectAllChapterWindows } from './roster'
 
 /**
@@ -12,41 +11,11 @@ import { confirmChapterRoster, selectAllChapterWindows } from './roster'
  * （playwright.config.ts 里 NDR_ALLOW_FAKE_PROVIDER=1 且 NDR_FAKE_PROVIDER_LABELS=deterministic），
  * 不访问任何网络。真实提供方联调与效果评测仍属未完成。
  */
-const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
-const fixture = (name: string) => path.join(fixturesDir, name)
-
-async function createFakeProfile(page: Page, name: string) {
-  await page.goto('/settings/models')
-  await page.getByTestId('profile-name').fill(name)
-  await page.selectOption('[data-testid=profile-protocol]', 'fake-provider')
-  await page.getByTestId('profile-base-url').fill('http://127.0.0.1:1')
-  await page.getByTestId('profile-model').fill('fake-model')
-  await page.getByTestId('profile-save').click()
-  await revealProfile(page, name)
-}
-
-async function importFile(page: Page, fileName: string) {
-  await page.goto('/library')
-  await page.setInputFiles('[data-testid=import-file-input]', fixture(fileName))
-  await page.click('[data-testid=import-submit]')
-}
-
-async function openPreview(page: Page, title: string) {
-  await page.goto('/library')
-  await page
-    .locator('[data-testid=book-card]', { hasText: title })
-    .getByRole('link', { name: '开始阅读' })
-    .click()
-  await page.getByRole('link', { name: '预览与处理' }).click()
-  await expect(page).toHaveURL(/\/books\/[^/]+\/preview/)
-}
-
 test.describe('预览与按章处理', () => {
   test('TXT：估算 → 试运行着色 → 视图切换零调用 → 正式处理命中缓存', async ({ page }) => {
     const profileName = 'E2E 预览提供方 TXT'
     await createFakeProfile(page, profileName)
-    await importFile(page, 'sample-utf8.txt')
-    await expect(page.getByTestId('import-result')).toContainText('导入完成：TXT')
+    await importFile(page, 'sample-utf8.txt', 'TXT')
     await openPreview(page, 'sample-utf8')
 
     // 阅读跳转会继承书签章节；本用例显式选择第一章以隔离其他用例的阅读进度。
@@ -117,8 +86,7 @@ test.describe('预览与按章处理', () => {
   test('EPUB：按 spine 的预览同样能着色', async ({ page }) => {
     const profileName = 'E2E 预览提供方 EPUB'
     await createFakeProfile(page, profileName)
-    await importFile(page, 'original-sample.epub')
-    await expect(page.getByTestId('import-result')).toContainText('导入完成：EPUB')
+    await importFile(page, 'original-sample.epub', 'EPUB')
     await openPreview(page, '原创 ruby/插图样例')
     await page.getByTestId('preview-step-config').click()
     await page
@@ -139,8 +107,7 @@ test.describe('预览与按章处理', () => {
   test('按章处理：切换章节后范围与着色都跟着换', async ({ page }) => {
     const profileName = 'E2E 预览提供方 GB18030'
     await createFakeProfile(page, profileName)
-    await importFile(page, 'sample-gb18030.txt')
-    await expect(page.getByTestId('import-result')).toContainText('导入完成：TXT')
+    await importFile(page, 'sample-gb18030.txt', 'TXT')
     await openPreview(page, 'sample-gb18030')
     await page.getByTestId('preview-step-config').click()
     await page
@@ -168,11 +135,10 @@ test.describe('预览与按章处理', () => {
   })
 })
 
-
 test('1920×1080逐步处理及批量正常页面均在单屏内，返回保留窗口选择', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   await createFakeProfile(page, '单屏流程离线模型')
-  await importFile(page, 'sample-utf8.txt')
+  await submitImport(page, 'sample-utf8.txt')
   await expect(page.getByTestId('import-result')).toBeVisible()
   await openPreview(page, 'sample-utf8')
   await page.getByTestId('preview-profile').selectOption({ label: '单屏流程离线模型 · fake-model' })

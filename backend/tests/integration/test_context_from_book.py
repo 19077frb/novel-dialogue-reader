@@ -9,7 +9,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import import_sample
+from fixtures.api import import_sample
 from ndr.config import Settings
 from ndr.context.budget import BudgetPolicy
 from ndr.context.service import load_window_inputs, plan_range

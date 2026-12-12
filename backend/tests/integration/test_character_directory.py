@@ -6,6 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
+from fixtures.api import import_sample
+from fixtures.jobs import run_with_adapter
 from ndr.domain.enums import (
     AnnotationSource,
     AnnotationStatus,
@@ -14,7 +16,6 @@ from ndr.domain.enums import (
     JobState,
     QuoteKind,
 )
-from ndr.jobs.scheduler import run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.llm.errors import ProviderError, ProviderErrorKind
 from ndr.scenes.engine import _ensure_group
@@ -36,12 +37,7 @@ from ndr.storage.transactions import transaction
 @pytest.fixture()
 def populated(migrated_client: TestClient):
     client = migrated_client
-    imported = client.post(
-        "/api/books/import",
-        files={
-            "file": ("book.txt", "第一章\n「你好。」\n「再见。」".encode(), "text/plain"),
-        },
-    ).json()["data"]
+    imported = import_sample(client, "第一章\n「你好。」\n「再见。」", filename="book.txt")
     book_id, version_id = imported["book_id"], imported["book_version_id"]
     chapter = client.get(f"/api/books/{book_id}/chapters").json()["data"][0]
     with transaction(client.app.state.session_factory) as session:
@@ -652,12 +648,7 @@ def test_directory_rejects_stale_cross_book_and_active_job_edits(migrated_client
         ).status_code
         == 422
     )
-    other = client.post(
-        "/api/books/import",
-        files={
-            "file": ("other.txt", "另一章\n「你好。」".encode(), "text/plain"),
-        },
-    ).json()["data"]["book_id"]
+    other = import_sample(client, "另一章\n「你好。」", filename="other.txt")["book_id"]
     assert (
         client.put(
             f"/api/books/{other}/character-directory/{ids['source']}", json=payload
@@ -725,12 +716,7 @@ def _run_merge(client, job, groups, adapter=None, accept=True):
     adapter = adapter or FakeProviderAdapter(
         script=[{"groups": groups}], usage={"input_tokens": 30, "output_tokens": 10}
     )
-    outcome = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    outcome = run_with_adapter(client, job["id"], adapter)
     if accept and outcome.state is JobState.COMPLETED:
         base = f"/api/books/{job['book_id']}/character-directory/auto-merge/{job['id']}"
         preview = client.get(base).json()["data"]
@@ -1149,9 +1135,7 @@ def test_auto_merge_rejects_invalid_rename_with_specific_reason(
 @pytest.mark.parametrize("old_name,locked", [("女神", True), ("阿库亚", True), ("阿库亚", False)])
 def test_auto_merge_analyzes_single_character_for_name_upgrade(migrated_client, old_name, locked):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("single.txt", "第一章\n「我是阿库娅。」".encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, "第一章\n「我是阿库娅。」", filename="single.txt")
     with transaction(client.app.state.session_factory) as session:
         character = BookCharacter(
             book_version_id=imported["book_version_id"], canonical_name=old_name,

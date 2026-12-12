@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+from fixtures.api import import_sample
 from ndr.ingest.txt import parse_txt
 from ndr.storage.models import Chapter
 
@@ -94,9 +95,7 @@ def test_suggest_rename_merge_preserves_text_quotes_and_bookmarks(
 ) -> None:
     client = migrated_client
     text = "第十卷 序章\n「一。」\n序章\n「二。」\n第一章 开始\n「三。」\n"
-    imported = client.post(
-        "/api/books/import", files={"file": ("book.txt", text.encode(), "text/plain")}
-    ).json()["data"]
+    imported = import_sample(client, text, filename="book.txt")
     book = imported["book_id"]
     url = f"/api/books/{book}"
     chapters = client.get(f"{url}/chapters").json()["data"]

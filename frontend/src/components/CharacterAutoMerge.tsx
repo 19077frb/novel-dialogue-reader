@@ -94,8 +94,7 @@ export function CharacterAutoMerge({ bookId, versionId, count, disabled, onBusyC
       <h3 className="ndr-step-heading"><span className="ndr-step-badge">1</span>分析重复人物与姓名</h3>
       <p className="hint">请先保存人物资料。模型会根据姓名、别名和说明提出合并或更名建议，也可能改动你指定的姓名。模型可能误判，只有勾选并确认后才会更新人物、已有对白和导出。正文和章节完成状态保持原样。</p>
       {profiles.isPending && <p role="status">正在读取模型配置…</p>}
-      {profiles.isError && <ReadErrorNotice label="模型配置读取失败" error={profiles.error}
-        retrying={profiles.isFetching} onRetry={() => void profiles.refetch()} />}
+      {profiles.isError && <ReadErrorNotice label="模型配置读取失败" query={profiles} />}
       {!profiles.data && <DisabledHint reason={blockedReason} />}
       {profiles.data && <ThinkingSettings compact disabled={blocked} disabledReason={blockedReason} profiles={profiles.data} profileId={preferences.profileId}
         onProfileChange={profileId => update({ profileId })} profileTestId="character-merge-profile" />}

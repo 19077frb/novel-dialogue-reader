@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from fixtures.api import import_sample
 from ndr.api.errors import ApiError
 from ndr.context.budget import policy_for_version
 from ndr.context.service import plan_range
@@ -257,9 +258,7 @@ def test_one_request_reuses_same_range_plan(scope_db, monkeypatch):
 ])
 def test_http_admission_compares_frozen_mode_horizon_and_strategy(fake_provider_client, change):
     client = fake_provider_client
-    imported = client.post('/api/books/import', files={
-        'file': ('admission.txt', TEXT.encode(), 'text/plain'),
-    }).json()['data']
+    imported = import_sample(client, TEXT, filename='admission.txt')
     settings = client.app.state.settings
     with client.app.state.session_factory() as session:
         version = session.get(BookVersion, imported['book_version_id'])

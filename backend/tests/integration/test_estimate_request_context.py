@@ -6,10 +6,11 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import func, select
 
+from fixtures.api import create_fake_profile
+from fixtures.jobs import run_with_adapter
 from ndr.context.budget import estimate_tokens, policy_for_version
 from ndr.context.service import plan_range
 from ndr.domain.enums import CharacterRosterStatus, JobState, ReadingMode
-from ndr.jobs.scheduler import run_job
 from ndr.jobs.service import dialogue_strategy_range, estimate_inference
 from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.storage.models import (
@@ -108,19 +109,15 @@ def test_estimate_contains_exact_first_request_with_full_known_profiles(
     scope.update(dialogue_strategy_range(strategy))
     result = estimate(client, data, scope, mode=mode)
     assert result["window_count"] == 1
-    profile = client.post("/api/model-profiles", json={
-        "name": "estimate-local", "protocol": "fake-provider", "model": "fake",
-        "base_url": "http://127.0.0.1:1", "credential_mode": "none",
-    }).json()["data"]
+    profile_id = create_fake_profile(client, name="estimate-local", model="fake")
     response = client.post("/api/jobs", json={
-        "book_id": data["book_id"], "profile_id": profile["id"], "range": scope,
+        "book_id": data["book_id"], "profile_id": profile_id, "range": scope,
         "reading_mode": mode, "budget": {"max_recheck_rounds": 0, "max_format_retries": 0},
         "idempotency_key": f"estimate-{strategy}-{mode}", "run_now": False,
     })
     assert response.status_code == 202, response.text
     adapter = RecordingAdapter(usage={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
-    outcome = run_job(client.app.state.session_factory, client.app.state.settings,
-                      job_id=response.json()["data"]["id"], adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, response.json()["data"]["id"], adapter)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert len(adapter.calls) == 1
     request = adapter.calls[0]["payload"]

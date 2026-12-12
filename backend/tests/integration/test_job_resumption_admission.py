@@ -9,6 +9,9 @@ from threading import Barrier
 import pytest
 from sqlalchemy import func, select
 
+from fixtures.api import import_sample
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.domain.enums import JobKind, JobState
 from ndr.jobs.dialogue_lifecycle import acquire, release
 from ndr.jobs.local_finalization import defer_settlement, forget_settlements
@@ -249,9 +252,7 @@ def test_concurrent_duplicate_resume_dispatches_once(recovery_db):
                                      JobState.FAILED, JobState.NEEDS_RECONCILIATION])
 def test_manual_run_cannot_bypass_resume_admission(migrated_client, monkeypatch, state):
     client = migrated_client
-    imported = client.post("/api/books/import", files={
-        "file": ("original-run-boundary.txt", TEXT.encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, TEXT, filename="original-run-boundary.txt")
     factory = client.app.state.session_factory
     job_id = record(factory, imported, state=state)
     owner = record(factory, imported, state=JobState.RUNNING)
@@ -275,9 +276,7 @@ def test_manual_run_still_executes_queued_job_and_returns_declared_statistics(
     from ndr.llm.adapters.fake import FakeProviderAdapter
 
     client = fake_provider_client
-    imported = client.post("/api/books/import", files={
-        "file": ("original-queued-run.txt", TEXT.encode(), "text/plain"),
-    }).json()["data"]
+    imported = import_sample(client, TEXT, filename="original-queued-run.txt")
     created = client.post("/api/jobs", json={
         "book_id": imported["book_id"], "range": {"start_cp": 0, "end_cp": len(TEXT)},
         "idempotency_key": "queued-run", "run_now": False,
@@ -357,7 +356,6 @@ def test_merge_terminal_resume_does_not_restart_one_shot_analysis(recovery_db, s
 
 
 def test_http_resume_recovers_returned_dialogue_without_resending(fake_provider_client, monkeypatch):
-    from integration.test_expression_pipeline import StageAdapter, prepare
     from ndr.jobs import scheduler
 
     client = fake_provider_client
@@ -373,8 +371,7 @@ def test_http_resume_recovers_returned_dialogue_without_resending(fake_provider_
         raise RuntimeError("isolated local finalization failure")
 
     monkeypatch.setattr(scheduler, "_apply_payload", fail_local_save)
-    first = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                              adapter_factory=lambda *_: adapter)
+    first = run_with_adapter(client, job_id, adapter)
     assert first.state is JobState.FAILED and len(adapter.calls) == 1
     monkeypatch.setattr(scheduler, "_apply_payload", apply_payload)
     dispatched = []
