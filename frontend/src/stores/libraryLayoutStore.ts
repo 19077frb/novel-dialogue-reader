@@ -1,10 +1,10 @@
 import { create } from 'zustand'
 
 export const LIBRARY_ORDER_KEY = 'ndr.library.order.v1'
-const MAX_IDS = 2000
+export const LIBRARY_ORDER_LIMIT = 2000
 export function validLibraryOrder(value: unknown): string[] {
   if (!Array.isArray(value)) return []
-  return [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200))].slice(0, MAX_IDS)
+  return [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200))].slice(0, LIBRARY_ORDER_LIMIT)
 }
 function readOrder(): string[] {
   try {
@@ -19,7 +19,7 @@ export function mergeLibraryOrder(previous: string[], current: string[]): string
   const visibleSet = new Set(visible)
   let next = 0
   const merged = previous.map(id => visibleSet.has(id) ? visible[next++] : id)
-  return [...merged, ...visible.slice(next)].slice(0, MAX_IDS)
+  return [...merged, ...visible.slice(next)].slice(0, LIBRARY_ORDER_LIMIT)
 }
 
 export function orderLibraryBooks<T extends { id: string }>(books: T[], order: string[]): T[] {

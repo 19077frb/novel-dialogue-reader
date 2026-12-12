@@ -47,6 +47,14 @@ it('retains usable session order and explains a failed persistence write', async
   expect(titles()).toEqual(['乙', '甲', '丙'])
 })
 
+it('keeps books accessible and explains when a new page would exceed saved order capacity', () => {
+  useLibraryLayoutStore.setState({ order: Array.from({ length: 2000 }, (_, i) => `other-${i}`) })
+  renderWithProviders(<SortableBookShelf books={books} onDelete={() => {}} />)
+  expect(screen.getByRole('button', { name: '整理书架' })).toBeDisabled()
+  expect(screen.getByText(/本页超出上限/)).toBeVisible()
+  expect(screen.getAllByRole('link', { name: '开始阅读' })).toHaveLength(3)
+})
+
 it('announces keyboard drag and Escape cancellation without persisting', async () => {
   renderWithProviders(<SortableBookShelf books={books} onDelete={() => {}} />)
   await userEvent.click(screen.getByRole('button', { name: '整理书架' }))

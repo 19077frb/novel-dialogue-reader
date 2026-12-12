@@ -45,6 +45,8 @@ export function ImportDropzone({ onFile, disabled = false }: ImportDropzoneProps
       <input
         ref={inputRef}
         type="file"
+        disabled={disabled}
+        title={disabled ? '文件正在导入，请等待完成后再选择新文件。' : undefined}
         accept={ACCEPTED_SUFFIXES.join(',')}
         data-testid="import-file-input"
         aria-label="选择 TXT 或 EPUB 文件"

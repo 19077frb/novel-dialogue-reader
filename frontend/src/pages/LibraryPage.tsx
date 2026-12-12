@@ -1,15 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { deleteBook, fetchBooks, importBook, queryKeys } from '../api/books'
 import { ApiError } from '../api/client'
-import type { BookOut, ImportResult } from '../api/types'
+import type { BookOut } from '../api/types'
 import { SortableBookShelf } from '../components/SortableBookShelf'
 import { Button } from '../components/ui/button'
 import { BookOpen, Library, Upload } from 'lucide-react'
 import { ImportDropzone } from '../components/ImportDropzone'
 import { JobPanel } from '../components/JobPanel'
+import { ListPagination, useListPagination } from '../components/ListPagination'
 import { clearBatchProgress, isBatchRunning } from '../components/BatchProcessor'
 import { OperationTimer, useOperationClock } from '../components/OperationTimer'
 import { ReadErrorNotice } from '../components/ReadErrorNotice'
@@ -41,15 +42,25 @@ export default function LibraryPage() {
   const [encoding, setEncoding] = useState('')
   const [title, setTitle] = useState('')
   const [file, setFile] = useState<File | null>(null)
-  const [result, setResult] = useState<ImportResult | null>(null)
-  const [error, setError] = useState<ApiError | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null)
 
-  const books = useQuery({
-    queryKey: queryKeys.books(),
-    queryFn: ({ signal }) => fetchBooks(signal),
+  const books = useInfiniteQuery({
+    // SavedTaskRecovery shares the first page, not the infinite-query envelope.
+    queryKey: [...queryKeys.books(), 'shelf'],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => pageParam
+      ? fetchBooks(signal, pageParam)
+      : queryClient.fetchQuery({
+          queryKey: queryKeys.books(),
+          queryFn: ({ signal }) => fetchBooks(signal),
+          retry: false,
+        }),
+    getNextPageParam: page => page.next_cursor ?? undefined,
   })
+  const pages = books.data?.pages ?? []
+  const loaded = pages.reduce((count, page) => count + page.items.length, 0)
+  const pagination = useListPagination(loaded, pages[0]?.items.length || 1)
 
   const importMutation = useMutation({
     onMutate: importClock.start,
@@ -60,24 +71,16 @@ export default function LibraryPage() {
         encoding: vars.encoding || undefined,
         title: title.trim() || undefined,
       }),
-    onSuccess: (data) => {
-      setResult(data)
-      setError(null)
+    onSuccess: () => {
       setFile(null)
+      setTitle('')
       void queryClient.invalidateQueries({ queryKey: queryKeys.books() })
     },
-    onError: (err) => {
-      setResult(null)
-      setError(
-        err instanceof ApiError
-          ? err
-          : new ApiError(0, {
-              code: 'UNKNOWN',
-              message: err instanceof Error ? err.message : '导入失败',
-            }),
-      )
-    },
   })
+  const { data: result, error: importError, isPending: importing } = importMutation
+  const error = importError && !(importError instanceof ApiError)
+    ? new ApiError(0, { code: 'UNKNOWN', message: importError.message || '导入失败' }) : importError
+  const pendingHint = importing ? '文件正在导入，请等待解析完成。' : undefined
 
   const deleteMutation = useMutation({
     onMutate: deleteClock.start,
@@ -85,7 +88,7 @@ export default function LibraryPage() {
     mutationFn: (book: BookOut) => deleteBook(book.id),
     onSuccess: (_data, book) => {
       clearBatchProgress(book.id)
-      if (result?.book_id === book.id) setResult(null)
+      if (result?.book_id === book.id) importMutation.reset()
       queryClient.removeQueries({ predicate: (query) => query.queryKey.includes(book.id) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.books() })
       setDeleteError(null)
@@ -114,6 +117,7 @@ export default function LibraryPage() {
   const preview = typeof error?.details?.preview === 'string' ? error.details.preview : ''
   const candidates = candidatesOf(error)
   const warnings = result?.warnings ?? []
+  const deletingId = deleteMutation.isPending ? deleteMutation.variables?.id : undefined
 
   return (
     <div className="ndr-page ndr-library">
@@ -124,15 +128,18 @@ export default function LibraryPage() {
             导入书籍，继续上次阅读。
           </p>
         </div>
+        {loaded > 0 && <a className="ndr-button ndr-jump-to-import" href="#import-book">
+          <Upload size={16} aria-hidden="true" />导入书籍
+        </a>}
       </header>
       <div className="ndr-library-layout">
       <section className="card ndr-library-books" aria-label="全部书籍">
         {deleteError && <p className="status-error" role="alert" data-testid="delete-book-error">{deleteError}</p>}
         {deleteNotice && <p className="status-ok" role="status">{deleteNotice}</p>}
         {books.isPending && <p className="hint">正在读取书架…</p>}
-        {books.isError && <ReadErrorNotice label="书架读取失败" error={books.error} retrying={books.isFetching} onRetry={() => void books.refetch()} />}
+        {books.isError && !books.isFetchNextPageError && <ReadErrorNotice label="书架读取失败" error={books.error} retrying={books.isFetching} onRetry={() => void books.refetch()} />}
         <OperationTimer {...deleteClock.clock} />
-        {books.isSuccess && books.data.items.length === 0 && (
+        {books.isSuccess && !loaded && (
           <div className="ndr-library-empty" data-testid="library-empty">
             <BookOpen size={40} strokeWidth={1.2} aria-hidden="true" />
             <h3>把第一本书放上书架</h3>
@@ -140,23 +147,29 @@ export default function LibraryPage() {
             <a className="ndr-button" href="#import-book">导入第一本书</a>
           </div>
         )}
-        {books.isSuccess && books.data.items.length > 0 && (
-          <SortableBookShelf books={books.data.items} onDelete={handleDelete}
-            deletingId={deleteMutation.isPending ? deleteMutation.variables?.id : undefined} />
+        {loaded > 0 && (
+          <>
+            <ListPagination key={books.hasNextPage ? 'more' : 'end'}
+              label="书架" pagination={pagination} loading={books.isFetching}
+              hasMore={books.hasNextPage} loadMore={() => books.fetchNextPage({ throwOnError: true })} />
+            <SortableBookShelf books={pages[pagination.page].items} onDelete={handleDelete}
+              paged={books.hasNextPage || pages.length > 1}
+              deletingId={deletingId} />
+          </>
         )}
       </section>
-      <section className="card ndr-library-import" id="import-book" aria-labelledby="import-heading">
+      <section className="card ndr-library-import" id="import-book" tabIndex={-1} aria-labelledby="import-heading">
         <h2 id="import-heading"><Upload size={18} aria-hidden="true" /> 导入书籍</h2>
-        <p className="hint">
-          支持 TXT 与 EPUB，选择文件开始阅读。
-        </p>
-        <ImportDropzone onFile={setFile} disabled={importMutation.isPending} />
+        <ImportDropzone onFile={selected => { importMutation.reset(); setFile(selected) }} disabled={importing} />
+        {file && <p className="ndr-import-selected" role="status">已选择：<strong>{file.name}</strong></p>}
 
         <div className="ndr-import-controls">
           <label className="ndr-field">
             书名（可选）
             <input
               type="text"
+              disabled={importing}
+              title={pendingHint}
               value={title}
               placeholder="留空则用文件内的书名或文件名"
               onChange={(event) => setTitle(event.target.value)}
@@ -166,6 +179,8 @@ export default function LibraryPage() {
           <label className="ndr-field">
             TXT 编码
             <select
+              disabled={importing}
+              title={pendingHint}
               value={encoding}
               onChange={(event) => setEncoding(event.target.value)}
               data-testid="import-encoding"
@@ -181,35 +196,40 @@ export default function LibraryPage() {
             type="button"
             className="ndr-primary"
             variant="primary"
-            disabled={!file || importMutation.isPending}
-            title={importMutation.isPending ? '文件正在导入，请等待解析完成。' : !file ? '请先选择 TXT 或 EPUB 文件。' : undefined}
+            disabled={!file || importing}
+            title={pendingHint ?? (!file ? '请先选择 TXT 或 EPUB 文件。' : undefined)}
             onClick={() => file && importMutation.mutate({ file, encoding })}
             data-testid="import-submit"
           >
-            <Upload size={16} aria-hidden="true" />{importMutation.isPending ? '正在导入…' : '开始导入'}
+            <Upload size={16} aria-hidden="true" />{importing ? '正在导入…' : '开始导入'}
           </Button>
         </div>
 
-        {file && <p className="hint">已选择：{file.name}</p>}
-        {!file && !importMutation.isPending && <p className="hint">先选择 TXT 或 EPUB 文件，再开始导入。</p>}
-        <OperationTimer {...importClock.clock} />
+        {!file && !importing && <p className="hint">先选择 TXT 或 EPUB 文件，再开始导入。</p>}
+        {!importMutation.isIdle && <OperationTimer {...importClock.clock} />}
 
-        {importMutation.isPending && (
-          <p data-testid="import-pending" className="hint">
-            正在解析文件（EPUB 会校验包结构与体积，可能需要几秒）…
+        {importing && (
+          <p data-testid="import-pending" className="hint" role="status">
+            正在解析文件，请等待导入结束后再选择文件或修改书名和编码。
           </p>
         )}
 
         {result && (
           <div className="ndr-import-result" data-testid="import-result">
-            <p className="status-ok">
+            <p className="status-ok" role="status">
               导入完成：{result.format}，{result.chapter_count} 章，{result.node_count} 个节点，
               {result.canonical_length_cp} 字符
               {result.encoding ? `，编码 ${result.encoding}` : '（EPUB 文档自带编码）'}
               {result.reused_version ? '（复用已有版本）' : ''}
             </p>
             <p className="hint">{result.reused_version ? '已沿用本书的预处理结果与调整。' : `自动预处理完成：章节修复 ${result.chapter_repairs_applied ?? 0} 处，引号修复 ${result.quote_repairs_applied ?? 0} 处。`}</p>
-            <Link className="ndr-button" to={`/books/${result.book_id}/preprocessing`}>检查预处理结果</Link>
+            {deletingId === result.book_id ? <p className="hint">正在删除这本书，请等待清理完成。</p> :
+              <div className="ndr-import-result-actions">
+                <Link className="ndr-button ndr-primary" to={`/books/${result.book_id}/read`}>
+                  <BookOpen size={16} aria-hidden="true" />阅读这本书
+                </Link>
+                <Link className="ndr-button" to={`/books/${result.book_id}/preprocessing`}>检查预处理结果</Link>
+              </div>}
             {warnings.length > 0 && (
               <ul className="hint">
                 {warnings.map((warning) => (
@@ -223,7 +243,7 @@ export default function LibraryPage() {
 
         {error && (
           <div className="ndr-import-error" data-testid="import-error">
-            <p className="status-error">
+            <p className="status-error" role="alert">
               导入失败（{error.code}）：{error.message}
             </p>
             {candidates.length > 0 && (

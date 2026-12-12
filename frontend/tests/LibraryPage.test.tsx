@@ -6,6 +6,7 @@ import * as books from '../src/api/books'
 import { ApiError } from '../src/api/client'
 import type { BookOut, ImportResult } from '../src/api/types'
 import LibraryPage from '../src/pages/LibraryPage'
+import { LIBRARY_ORDER_KEY, useLibraryLayoutStore } from '../src/stores/libraryLayoutStore'
 import { renderWithProviders } from './helpers'
 
 vi.mock('../src/api/books', () => ({
@@ -52,6 +53,8 @@ async function pickFile() {
 describe('LibraryPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    useLibraryLayoutStore.setState({ order: [] })
+    localStorage.removeItem(LIBRARY_ORDER_KEY)
     vi.mocked(books.deleteBook).mockReset()
     mockedFetchBooks.mockReset()
     mockedImport.mockReset()
@@ -88,6 +91,63 @@ describe('LibraryPage', () => {
     id, title: '义妹人生', format: 'EPUB', import_status: 'COMPLETED',
     read_position_cp: 0, active_version: null, created_at: '2026-09-30T12:00:00Z',
   } as BookOut))
+
+  it('按需翻页，失败可原页重试，跨页整理不改变每页的书籍范围', async () => {
+    const [a, b, c, d] = ['甲', '乙', '丙', '丁'].map(title => ({ ...duplicateBooks[0], id: title, title }))
+    const first = { items: [a, b], next_cursor: 'opaque/2+' }
+    mockedFetchBooks.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('连接中断'))
+      .mockResolvedValueOnce({ items: [c, d], next_cursor: null })
+    renderWithProviders(<LibraryPage />)
+    const click = (name: string) => userEvent.click(screen.getByRole('button', { name }))
+    await screen.findByText('甲')
+    expect(mockedFetchBooks).toHaveBeenCalledTimes(1)
+    await click('整理书架')
+    await click('后移《甲》')
+    await click('下一页')
+    expect(await screen.findByRole('alert')).toHaveTextContent('连接中断')
+    expect(screen.getAllByTestId('book-card')[0]).toHaveTextContent('乙')
+    await click('下一页')
+    await screen.findByText('丙')
+    expect(mockedFetchBooks).toHaveBeenLastCalledWith(expect.any(AbortSignal), first.next_cursor)
+    expect(screen.queryByText('甲')).not.toBeInTheDocument()
+    await click('前移《丁》')
+    await click('上一页')
+    expect(screen.getAllByTestId('book-card')[0]).toHaveTextContent('乙')
+    expect(localStorage.getItem(LIBRARY_ORDER_KEY)).toBeNull()
+    await click('保存顺序')
+    expect(useLibraryLayoutStore.getState().order).toEqual(['乙', '甲', '丁', '丙'])
+    await click('下一页')
+    expect(screen.getAllByTestId('book-card')[0]).toHaveTextContent('丁')
+    expect(mockedFetchBooks).toHaveBeenCalledTimes(3)
+  })
+
+  it('末页删除最后一本后重新读取并回到有效页', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(books.deleteBook).mockResolvedValue(undefined)
+    mockedFetchBooks.mockResolvedValueOnce({ items: [duplicateBooks[0]], next_cursor: 'more' })
+      .mockResolvedValueOnce({ items: [duplicateBooks[1]], next_cursor: null })
+      .mockResolvedValue({ items: [duplicateBooks[0]], next_cursor: null })
+    renderWithProviders(<LibraryPage />)
+    await userEvent.click(await screen.findByRole('button', { name: '下一页' }))
+    await userEvent.click(await screen.findByTestId('delete-book-b2'))
+    expect(await screen.findByTestId('delete-book-b1')).toBeVisible()
+    expect(screen.queryByRole('navigation', { name: '书架分页' })).not.toBeInTheDocument()
+  })
+
+  it('翻页失败后删除使书架只剩一页时，移除已失效的重试提示', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(books.deleteBook).mockResolvedValue(undefined)
+    mockedFetchBooks.mockResolvedValueOnce({ items: [duplicateBooks[0]], next_cursor: 'more' })
+      .mockRejectedValueOnce(new Error('连接中断'))
+      .mockResolvedValue({ items: [duplicateBooks[1]], next_cursor: null })
+    renderWithProviders(<LibraryPage />)
+    await userEvent.click(await screen.findByRole('button', { name: '下一页' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('连接中断')
+    await userEvent.click(screen.getByTestId('delete-book-b1'))
+    expect(await screen.findByTestId('delete-book-b2')).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: '书架分页' })).not.toBeInTheDocument()
+  })
 
   it('确认后只删除选中同名书，更新书架', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -128,30 +188,50 @@ describe('LibraryPage', () => {
     vi.mocked(books.deleteBook).mockImplementation(() => new Promise((_resolve, reject) => {
       rejectDelete = reject
     }))
+    mockedImport.mockResolvedValue(IMPORT_RESULT)
     renderWithProviders(<LibraryPage />)
+    await pickFile()
+    await userEvent.click(screen.getByTestId('import-submit'))
+    const result = await screen.findByTestId('import-result')
     await userEvent.click(await screen.findByTestId('delete-book-b1'))
+    expect(result).toHaveTextContent('正在删除这本书')
+    expect(result).not.toHaveTextContent('阅读这本书')
+    expect(result).not.toHaveTextContent('检查预处理结果')
     expect(screen.getByTestId('delete-book-b1')).toBeDisabled()
     expect(screen.getAllByRole('link', { name: '开始阅读' })).toHaveLength(1)
     expect(screen.getByRole('link', { name: '开始阅读' })).toHaveAttribute('href', '/books/b2/read')
     rejectDelete(new Error('删除失败'))
     await screen.findByTestId('delete-book-error')
-    await waitFor(() => expect(screen.getAllByRole('link', { name: '开始阅读' })).toHaveLength(2))
+    expect(await screen.findByRole('link', { name: '阅读这本书' })).toBeVisible()
+    expect(screen.getAllByRole('link', { name: '开始阅读' })).toHaveLength(2)
   })
 
-  it('导入成功后显示章节/节点数量与警告', async () => {
-    mockedImport.mockResolvedValue(IMPORT_RESULT)
+  it('导入时锁定选项，成功后可直接阅读，换文件清除上次结果', async () => {
+    let finish!: (result: ImportResult) => void
+    mockedImport.mockImplementation(() => new Promise(resolve => { finish = resolve }))
     renderWithProviders(<LibraryPage />)
 
     await pickFile()
+    const title = screen.getByTestId('import-title')
+    await userEvent.type(title, '雨夜')
     await userEvent.click(screen.getByTestId('import-submit'))
-
+    expect(await screen.findByTestId('import-pending')).toBeVisible()
+    expect(title).toBeDisabled()
+    expect(screen.getByTestId('import-encoding')).toBeDisabled()
+    expect(screen.getByTestId('import-file-input')).toBeDisabled()
+    finish(IMPORT_RESULT)
     const result = await screen.findByTestId('import-result')
+    expect(title).toBeEnabled()
+    expect(title).toHaveValue('')
+    expect(screen.getByRole('link', { name: '阅读这本书' })).toHaveAttribute('href', '/books/b1/read')
     expect(result).toHaveTextContent('导入完成：TXT，3 章，12 个节点，143 字符')
     expect(result).toHaveTextContent('自动预处理完成：章节修复 0 处，引号修复 0 处。')
     expect(screen.getByRole('link', { name: '检查预处理结果' })).toHaveAttribute('href', '/books/b1/preprocessing')
     expect(result).toHaveTextContent('编码 gb18030')
     expect(result).toHaveTextContent('synthetic')
-    await waitFor(() => expect(mockedImport).toHaveBeenCalledTimes(1))
+    await pickFile()
+    expect(screen.queryByTestId('import-result')).not.toBeInTheDocument()
+    expect(mockedImport).toHaveBeenCalledTimes(1)
   })
 
   it('编码选错时给出候选与有损预演，并可一键换编码重试', async () => {
@@ -203,5 +283,7 @@ describe('LibraryPage', () => {
 
     const error = await screen.findByTestId('import-error')
     expect(error).toHaveTextContent('只支持 .txt 与 .epub 文件')
+    await pickFile()
+    expect(screen.queryByTestId('import-error')).not.toBeInTheDocument()
   })
 })

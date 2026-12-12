@@ -593,7 +593,7 @@ test.describe('模型配置', () => {
     await expect(page.getByTestId('settings-error')).toContainText('API 根路径')
   })
 
-  test('本地无鉴权服务可以显式选择「不需要密钥」', async ({ page }) => {
+  test('本地无鉴权服务可以显式选择「无需密钥」', async ({ page }) => {
     const name = `本地网关 ${Date.now()}`
     await page.goto('/settings/models')
     await page.getByTestId('profile-name').fill(name)
@@ -604,7 +604,7 @@ test.describe('模型配置', () => {
 
     const card = await revealProfile(page, name)
     await expect(card).toContainText('未保存密钥')
-    await expect(card).toContainText('不使用密钥')
+    await expect(card).toContainText('无需密钥（None）')
     await card.getByRole('button', { name: '删除' }).click()
     await expect(card).toHaveCount(0)
   })
