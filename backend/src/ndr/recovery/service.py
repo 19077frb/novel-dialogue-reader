@@ -248,6 +248,13 @@ def job_recovery(
                 paid=False, endpoint="POST /api/jobs/{id}/resume",
             )]
             result.summary = "模型已返回，人物结果尚未保存完成，可以直接恢复。"
+    if job.state is JobState.PAUSED and progress.get("stage") == "start_busy" and not runs:
+        result.summary = "启动时数据库繁忙，尚未发出模型请求。"
+        result.actions = [RecoveryActionOut(
+            action="resume", label="重新启动任务",
+            detail="继续使用原任务的配置和范围，调用模型可能产生费用。",
+            paid=True, endpoint="POST /api/jobs/{id}/resume",
+        )]
     if json.loads(job.checkpoint_json or "{}").get("superseded_by"):
         result.actions = []
         result.summary = "本章已有新的人物任务接替；旧记录保留，不再执行。"

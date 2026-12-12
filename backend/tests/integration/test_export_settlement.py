@@ -154,6 +154,31 @@ def test_concurrent_delete_before_snapshot_save_returns_not_found(migrated_clien
         assert not list(session.scalars(select(ExportSnapshot)))
 
 
+@pytest.mark.parametrize("suffix", ["", "/download"])
+def test_read_releases_pool_slot_before_recovering_export(migrated_client, monkeypatch, suffix):
+    from ndr.api import exports
+
+    client = migrated_client
+    book_id = import_sample(client)["book_id"]
+    snapshot_id = _preview(client, book_id)["snapshot_id"]
+    control, _ = _busy_terminal(monkeypatch)
+    artifact = _export(client, book_id, snapshot_id).json()["data"]
+    assert artifact["state"] == "RUNNING"
+    control["busy"] = False
+    checkouts = []
+
+    def recover(factory, settings, artifact_id):
+        checkouts.append(factory.kw["bind"].pool.checkedout())
+        return settlement.recover_export(factory, settings, artifact_id)
+
+    monkeypatch.setattr(exports, "recover_export", recover)
+    response = client.get(f"/api/exports/{artifact['id']}{suffix}")
+    assert checkouts == [0]
+    assert response.status_code == 200
+    if not suffix:
+        assert response.json()["data"]["state"] == "COMPLETED"
+
+
 def test_continued_busy_reuses_artifact_and_defers_only_settlement(migrated_client, monkeypatch):
     client = migrated_client
     data = import_sample(client)

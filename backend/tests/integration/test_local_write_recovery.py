@@ -7,14 +7,16 @@ import time
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
 from ndr.diagnostics import log_failure, start_diagnostics, stop_diagnostics
-from ndr.domain.enums import JobState
+from ndr.domain.enums import JobKind, JobState
 from ndr.jobs import local_finalization, scheduler
 from ndr.jobs.roster import run_character_roster_job
 from ndr.jobs.service import job_detail
 from ndr.llm.adapters.fake import FakeProviderAdapter
+from ndr.recovery.service import job_recovery
 from ndr.storage import run_archive
 from ndr.storage.models import InferenceRun, Job
 from ndr.storage.transactions import finish_local_write, local_write_session
@@ -68,9 +70,10 @@ def test_real_file_writer_wait_retries_fresh_transaction(migrated_client, monkey
         lock.close()
 
 
+@pytest.mark.parametrize("failure", [busy, PoolTimeout])
 @pytest.mark.parametrize("kind", ["roster", "roster_repair", "dialogue"])
 def test_returned_receipt_survives_persistent_lock_without_redispatch(
-    fake_provider_client, monkeypatch, kind,
+    fake_provider_client, monkeypatch, kind, failure,
 ):
     client = fake_provider_client
     factory, settings = client.app.state.session_factory, client.app.state.settings
@@ -98,7 +101,7 @@ def test_returned_receipt_survives_persistent_lock_without_redispatch(
 
     def fail_returned(*args, **kwargs):
         if blocked[0] and kwargs.get("phase") == "returned":
-            raise busy()
+            raise failure()
         return save(*args, **kwargs)
 
     monkeypatch.setattr(run_archive, "save_run_archive", fail_returned)
@@ -185,6 +188,69 @@ def test_dialogue_planning_precedes_writer_and_prepare_commit_retries(fake_provi
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert checked and all(checked)
     assert failures
+
+
+@pytest.mark.parametrize("kind", [
+    JobKind.INFERENCE, JobKind.CHARACTER_ROSTER, JobKind.CHARACTER_MERGE,
+])
+def test_initial_read_contention_pauses_only_unstarted_jobs(fake_provider_client, monkeypatch, kind):
+    from tests.integration.test_expression_pipeline import prepare
+    client = fake_provider_client
+    create, factory = prepare(client)
+    job_id = create("blocked-start")["id"]
+    with factory.begin() as session:
+        session.get(Job, job_id).kind = kind
+
+    reads = []
+
+    def blocked(session, *args, **kwargs):
+        reads.append(session)
+        raise busy()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "execute", blocked)
+        patch.setattr("ndr.jobs.local_finalization.time.sleep", lambda _: None)
+        result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id)
+    assert len(set(reads)) == 3 and result.calls == 0
+    assert local_finalization.settlement_pending(job_id)
+    local_finalization.retry_settlements(factory)
+    with factory() as session:
+        job = session.get(Job, job_id)
+        assert job.state is JobState.PAUSED
+        assert "未发出" in job.last_error and "private" not in job.last_error
+        action, = job_recovery(session, job).actions
+        assert action.action == "resume" and action.paid
+        assert not session.scalar(select(InferenceRun.id).where(InferenceRun.job_id == job_id))
+
+
+def test_dispatcher_retries_only_the_read_and_preserves_a_finished_job(
+    fake_provider_client, monkeypatch,
+):
+    from tests.integration.test_expression_pipeline import StageAdapter, prepare
+    client = fake_provider_client
+    create, factory = prepare(client)
+    job_id = create("read-once")["id"]
+    execute = Session.execute
+
+    def fail_once(session, *args, **kwargs):
+        monkeypatch.setattr(Session, "execute", execute)
+        raise busy()
+
+    monkeypatch.setattr(Session, "execute", fail_once)
+    adapter = StageAdapter(["林舟"])
+    result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
+                               adapter_factory=lambda *_: adapter)
+    assert result.state is JobState.COMPLETED
+    assert [call["payload"].get("review_stage") for call in adapter.calls] == [None, "review:1"]
+    with monkeypatch.context() as patch:
+        def exhausted(*args, **kwargs):
+            raise PoolTimeout("private")
+
+        patch.setattr(Session, "execute", exhausted)
+        scheduler.run_job(factory, client.app.state.settings, job_id=job_id)
+    local_finalization.retry_settlements(factory)
+    with factory() as session:
+        assert session.get(Job, job_id).state is JobState.COMPLETED
 
 
 def test_diagnostics_are_bounded_and_do_not_log_exception_content(tmp_path):

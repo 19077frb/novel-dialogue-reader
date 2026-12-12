@@ -34,6 +34,7 @@ from ..storage.models import BookVersion, Chapter, InferenceRun, Job
 from ..storage.retention_policy import apply_completed_job_retention
 from ..storage.run_archive import decode_archive, save_run_archive
 from ..storage.transactions import database_error_detail, finish_local_write
+from .local_finalization import save_returned_receipt
 
 _ACTIVE = set()
 _GUARD = threading.Lock()
@@ -130,16 +131,7 @@ class _Pipeline:
             ):
                 run.state = InferenceRunState.UNKNOWN_OUTCOME
                 run.error_code = "UNKNOWN_OUTCOME"
-        try:
-            finish_local_write(self.sessions, persist_returned)
-        except OperationalError as write_error:
-            from ..storage.transactions import sqlite_lock_error
-            from .local_finalization import PendingLocalWrite
-            if not sqlite_lock_error(write_error):
-                raise
-            raise PendingLocalWrite(
-                lambda: finish_local_write(self.sessions, persist_returned),
-            ) from write_error
+        save_returned_receipt(self.sessions, persist_returned, job_id=self.job_id)
 
     def attempt(self, stage, request, validator, *, attempt=0, retry_limit=0, retry_type="format"):
         """Reuse one exact stage receipt; never resend an unaccounted attempt."""
