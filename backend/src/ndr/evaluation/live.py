@@ -14,7 +14,7 @@ from ..domain.characters import RosterConfirmCandidateIn, RosterConfirmIn
 from ..domain.enums import CharacterRosterStatus, JobPurpose, JobState, ReadingMode
 from ..ingest.service import import_epub, import_txt
 from ..jobs.scheduler import run_job
-from ..jobs.service import create_inference_job, profile_snapshot, spent_tokens
+from ..jobs.service import create_inference_job, processing_snapshot, spent_tokens
 from ..llm.credentials import CredentialService, SystemCredentialStore
 from ..scenes.projection import build_projection
 from ..storage.engine import create_db_engine, create_session_factory
@@ -89,7 +89,7 @@ def run_live_predictions(
             if profile is None:
                 return None, "NOT_RUN", f"模型配置不存在：{profile_id}"
             provider = profile.protocol
-            snapshot = profile_snapshot(profile, inference_options) or {}
+            snapshot = processing_snapshot(profile, inference_options, settings) or {}
             model_config = {
                 key: snapshot[key]
                 for key in ("profile_id", "protocol", "model", "params", "inference_options")
@@ -118,6 +118,7 @@ def run_live_predictions(
                 profile = session.get(ModelProfile, profile_id)
                 roster_job, _ = create_roster_job(
                     session,
+                    settings=settings,
                     book=book,
                     version=version,
                     chapter=chapter,

@@ -36,7 +36,7 @@ from ..storage.retention_policy import apply_completed_job_retention
 from ..storage.run_archive import decode_archive, save_run_archive
 from ..storage.transactions import database_error_detail, finish_local_write
 from .local_finalization import save_returned_receipt
-from .output_recovery import pause_for_output
+from .output_recovery import output_truncated, pause_for_output
 
 _ACTIVE = set()
 _GUARD = threading.Lock()
@@ -91,7 +91,7 @@ class _Pipeline:
                 checkpoint.setdefault("roster_pipeline", {})["failed_stage"] = stage
             job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
             if state is JobState.PAUSED and message:
-                pause_for_output(job, message, calls=self.outcome.calls)
+                pause_for_output(job, message, error=error, calls=self.outcome.calls)
             else:
                 job.state, job.last_error = state, message
                 self._progress(session, job, state.value.lower())
@@ -298,6 +298,10 @@ class _Pipeline:
                 JobState.NEEDS_RECONCILIATION, "人物输出校验失败且消耗未知，不能自动重试", stage,
                 reason_code="invalid_output_unknown_usage",
             )
+        if output_truncated(error):
+            # Repeating the same limit with additional format feedback cannot
+            # recover a missing answer. Keep the receipt and stop this stage.
+            self.halt(JobState.PAUSED, failure, stage, reason_code="output_truncated", error=error)
         raise _Invalid(failure)
 
     def request(self, messages, **extra):
@@ -308,6 +312,8 @@ class _Pipeline:
             "task": "roster",
             "roster_protocol": SOURCED_ROSTER_VERSION,
             "messages": deepcopy(messages),
+            # Keep the fallback stable for the binding of older stages.
+            # The adapter applies the profile limit used by reserve_tokens.
             "max_tokens": 2000,
             "json_object": True,
             "target_quote_ids": [],

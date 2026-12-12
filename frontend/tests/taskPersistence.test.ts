@@ -358,7 +358,7 @@ it.each(['single', 'batch'])('drains %s work without dispatching new windows whe
   api.fetchJob.mockResolvedValue({ ...completed('old'), state: 'NEEDS_RECONCILIATION', last_error: '请先核实原请求' })
   if (mode === 'single') {
     const { runSingleWorkflow } = await import('../src/processing/singleWorkflow')
-    await expect(runSingleWorkflow(single())).rejects.toThrow('核实')
+    await expect(runSingleWorkflow(single())).rejects.toThrow('可能重复计费')
   } else {
     await seedBatch()
     const { restoreBatchProcessing } = await import('../src/components/BatchProcessor')

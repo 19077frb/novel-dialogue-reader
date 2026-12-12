@@ -14,6 +14,7 @@ import {
   updateProfile,
 } from '../api/profiles'
 import type { ConnectionTestOut, CredentialMode, ModelProfileOut } from '../api/types'
+import { isOfficialFlash } from '../processing/preferences'
 import { credentialLabel, protocolLabel } from '../ui/labels'
 import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { PaginatedItems } from '../components/ListPagination'
@@ -258,9 +259,8 @@ export default function ModelSettingsPage() {
   const testDisabledReason = busyReason ?? (connectionTest.isPending ? '连接测试正在进行，请等待本次测试结束。' : undefined)
   const params = JSON.parse(form.paramsText)
   const thinkingDisabled = params.thinking?.type === 'disabled'
-  const offerFlashLimits = form.protocol === 'chat-completions-compatible'
-    && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(form.baseUrl.trim())
-    && form.model.trim() === 'deepseek-flash' && !thinkingDisabled && params.max_tokens === undefined
+  const offerFlashLimits = isOfficialFlash(form.protocol, form.baseUrl, form.model)
+    && !thinkingDisabled && (params.max_tokens == null || params.timeout_seconds == null)
 
   return (
     <div className="ndr-page ndr-model-settings">
@@ -420,14 +420,15 @@ export default function ModelSettingsPage() {
                   {offerFlashLimits && (
                     <div className="ndr-model-thinking-hint">
                       <p className="hint">
-                        输出上限留空时，首轮对白请求只给 800 个 Token。DeepSeek Flash 可能在思考时就用完。
-                        可先填入以下参数，核对后再保存。提高上限可能增加费用和等待时间。
+                        DeepSeek Flash 开启思考时，新的人物识别和对白任务默认预留单次输出上限 32,000 Token。
+                        超时留空时使用手动设置的全局超时，未设置则为 300 秒。思考会占用输出额度，实际用量以服务商返回为准。
+                        填入并保存会固定这些值，也会影响连接测试。
                       </p>
                       <button type="button" title={busyReason} onClick={() => {
-                        const limits = { ...params, max_tokens: 32000, timeout_seconds: params.timeout_seconds ?? 300 }
+                        const limits = { ...params, max_tokens: params.max_tokens ?? 32000, timeout_seconds: params.timeout_seconds ?? 300 }
                         setForm({ ...form, paramsText: JSON.stringify(limits, null, 2) })
                       }}>
-                        填入输出上限 32,000{params.timeout_seconds == null && ' 和超时 300 秒'}
+                        填入{[params.max_tokens == null && '输出上限 32,000', params.timeout_seconds == null && '超时 300 秒'].filter(Boolean).join(' 和')}
                       </button>
                     </div>
                   )}

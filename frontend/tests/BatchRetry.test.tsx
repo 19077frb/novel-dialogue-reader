@@ -16,7 +16,7 @@ import type { ChapterOut, EstimateOut, JobDetailOut } from '../src/api/types'
 
 vi.mock('../src/api/books', () => ({ fetchJob: vi.fn(), completeChapterProcessing: vi.fn(), fetchBook: vi.fn(), fetchChapters: vi.fn(), fetchProcessingStatus: vi.fn(), setChapterProcessingStatus: vi.fn() }))
 vi.mock('../src/api/characters', () => ({ analyzeCharacterRoster: vi.fn(), confirmCharacterRoster: vi.fn(), fetchCharacterRoster: vi.fn() }))
-vi.mock('../src/api/jobs', async importOriginal => ({ ...await importOriginal<typeof import('../src/api/jobs')>(), preflightDialogue: vi.fn(), fetchRecentJobs: vi.fn(), pauseJob: vi.fn(), createJob: vi.fn(), estimateRange: vi.fn(), freshIdempotencyKey: vi.fn(() => crypto.randomUUID()) }))
+vi.mock('../src/api/jobs', async importOriginal => ({ ...await importOriginal<typeof import('../src/api/jobs')>(), fetchJobRecovery: vi.fn(), reconcileJob: vi.fn(), resumeJob: vi.fn(), preflightDialogue: vi.fn(), fetchRecentJobs: vi.fn(), pauseJob: vi.fn(), createJob: vi.fn(), estimateRange: vi.fn(), freshIdempotencyKey: vi.fn(() => crypto.randomUUID()) }))
 vi.mock('../src/processing/jobCompletion', async importOriginal => ({ ...await importOriginal<typeof import('../src/processing/jobCompletion')>(), waitForJobCompletion: vi.fn(async job => job) }))
 
 const chapter = { id: 'c1', title: '第一章', ordinal: 0, start_cp: 0, end_cp: 100, dialogue_processed: false } as ChapterOut
@@ -107,6 +107,125 @@ it('keeps the original budget when retrying a legacy range through its queue ide
   await retryBatchTask('b1', 'dialogue:c1:w1', false, oldRangeId)
   expect(readJournal<{ totalSpent: number }>('batch:b1')!.totalSpent).toBe(saved.totalSpent + 10)
   expect(jobs.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ profileId: 'p1', selectedWindowIds: ['w1'] }))
+})
+
+function uncertainJob(type: 'dialogue' | 'roster', unknown = 1) {
+  const receipt = job('NEEDS_RECONCILIATION')
+  Object.assign(receipt, {
+    calls: 1, book_id: 'b1', book_version_id: 'v1', unknown_usage_runs: unknown,
+    kind: type === 'roster' ? 'CHARACTER_ROSTER' : 'INFERENCE',
+    range: { chapter_id: 'c1', selected_window_ids: type === 'roster' ? undefined : ['w1'] },
+  })
+  vi.mocked(jobs.fetchJobRecovery).mockResolvedValue({
+    actions: [{ action: 'reconcile_retry', paid: true }],
+  } as never)
+  if (type === 'roster') vi.mocked(characters.analyzeCharacterRoster).mockResolvedValueOnce(receipt)
+  else vi.mocked(jobs.createJob).mockResolvedValueOnce(receipt)
+  return receipt
+}
+
+function startAutomatic() {
+  return runBatchProcessing({ bookId: 'b1', bookVersionId: 'v1', requested: [chapter],
+    plans: [{ chapter, estimate }], expandable: true,
+    preferences: { ...getProcessingPreferences(), profileId: 'p1', concurrency: 1, tokenLimit: null } })
+}
+
+it.each(['roster', 'dialogue'] as const)('an explicit %s retry reconciles the original once and counts only new usage', async type => {
+  const original = uncertainJob(type)
+  await startAutomatic()
+  expect(jobs.reconcileJob).not.toHaveBeenCalled()
+  const before = readJournal<{ totalSpent: number }>('batch:b1')!.totalSpent
+  vi.mocked(jobs.reconcileJob).mockImplementation(async id => {
+    receipts.set(id, { ...original, state: 'COMPLETED', calls: 2, usage: { total_tokens: 25 } })
+    return {}
+  })
+  vi.mocked(jobs.createJob).mockImplementation(async () => job('COMPLETED'))
+  vi.mocked(jobs.estimateRange).mockResolvedValue(estimate)
+  if (type === 'roster') {
+    render(<BatchRetryControls bookId="b1" taskId="roster:c1" chapterRetry />)
+    expect(screen.getByText(/可能重复计费/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /重试「第一章」/ }))
+    await waitFor(() => expect(books.completeChapterProcessing).toHaveBeenCalledTimes(1))
+  } else {
+    await retryChapterProcessing('b1', 'c1')
+  }
+  expect(vi.mocked(jobs.reconcileJob).mock.calls).toEqual([[original.id, 'retry', 1]])
+  expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(jobs.createJob).mock.calls.map(([input]) => input.selectedWindowIds)).toEqual([['w1'], ['w2']])
+  expect(readJournal<{ totalSpent: number }>('batch:b1')!.totalSpent).toBe(before + 15 + (type === 'roster' ? 20 : 10))
+})
+
+it('retries the original review even if annotations make the whole chapter look complete', async () => {
+  const original = uncertainJob('dialogue')
+  Object.assign(original, { calls: 2, windows: [{ window_id: 'w1', state: 'COMPLETED' }] })
+  await startAutomatic()
+  vi.mocked(books.fetchChapters).mockResolvedValue([{ ...chapter, dialogue_processed: true }])
+  vi.mocked(jobs.estimateRange).mockResolvedValue({ ...estimate,
+    windows: estimate.windows!.map(window => ({ ...window, processing_status: 'completed' })) })
+  vi.mocked(jobs.reconcileJob).mockImplementation(async id => {
+    receipts.set(id, { ...original, state: 'COMPLETED', calls: 3 })
+    return {}
+  })
+  await retryChapterProcessing('b1', 'c1')
+  expect(vi.mocked(jobs.reconcileJob).mock.calls).toEqual([[original.id, 'retry', 2]])
+  expect(jobs.createJob).toHaveBeenCalledTimes(1)
+  expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
+})
+
+it('uses a local roster receipt instead of a paid reconciliation when the response was saved', async () => {
+  const original = uncertainJob('roster', 0)
+  vi.mocked(jobs.fetchJobRecovery).mockResolvedValue({ actions: [{ action: 'resume', paid: false }] } as never)
+  vi.mocked(jobs.resumeJob).mockResolvedValue({ ...original, state: 'COMPLETED' })
+  vi.mocked(jobs.createJob).mockResolvedValue(job('COMPLETED'))
+  await startAutomatic()
+  await retryChapterProcessing('b1', 'c1')
+  expect(vi.mocked(jobs.resumeJob).mock.calls).toEqual([[original.id]])
+  expect(jobs.reconcileJob).not.toHaveBeenCalled()
+  expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
+})
+
+it.each(['timeout', 'lost acknowledgement'])('does not persist or replay a retry after %s', async failure => {
+  const original = uncertainJob('dialogue')
+  await startAutomatic()
+  vi.mocked(jobs.reconcileJob).mockImplementation(async id => {
+    receipts.set(id, { ...original, calls: 2 })
+    if (failure === 'lost acknowledgement') throw new Error('未收到回执')
+    return {}
+  })
+  await retryBatchTask('b1', 'dialogue:c1:w1')
+  const saved = readJournal<{ requests: Record<string, { jobId: string }>; snapshot: { running: boolean } }>('batch:b1')!
+  expect(saved.requests['dialogue:c1:w1'].jobId).toBe(original.id)
+  saved.snapshot.running = true
+  writeJournal('batch:b1', saved)
+  await restoreBatchProcessing('b1')
+  expect(vi.mocked(jobs.reconcileJob).mock.calls).toEqual([[original.id, 'retry', 1]])
+  expect(jobs.createJob).toHaveBeenCalledTimes(1)
+})
+
+it('does not approve an unknown charge against a finite budget', async () => {
+  uncertainJob('roster')
+  await start()
+  await expect(retryChapterProcessing('b1', 'c1')).rejects.toThrow('用量未知')
+  expect(jobs.reconcileJob).not.toHaveBeenCalled()
+})
+
+it('stops subsequent automatic chapters on confirmed truncation and retries only the clicked chapter', async () => {
+  const second = { ...chapter, id: 'c2', ordinal: 1 }
+  const truncated = job('FAILED')
+  Object.assign(truncated, { state: 'PAUSED', kind: 'CHARACTER_ROSTER',
+    progress: { stage: 'output_rejected', output_truncated: true }, last_error: '模型输出已截断' })
+  vi.mocked(characters.analyzeCharacterRoster).mockResolvedValueOnce(truncated)
+  await runBatchProcessing({ bookId: 'b1', bookVersionId: 'v1', requested: [chapter, second],
+    plans: [chapter, second].map(chapter => ({ chapter, estimate })), expandable: true,
+    preferences: { ...getProcessingPreferences(), profileId: 'p1', concurrency: 3, tokenLimit: null } })
+  expect(characters.analyzeCharacterRoster).toHaveBeenCalledTimes(1)
+  expect(jobs.createJob).not.toHaveBeenCalled()
+  expect(readJournal<{ automatic: { blocked: boolean } }>('batch:b1')!.automatic.blocked).toBe(true)
+  vi.mocked(characters.fetchCharacterRoster).mockResolvedValueOnce({ status: 'DRAFT', candidates: [] } as never)
+  vi.mocked(jobs.createJob).mockResolvedValue(job('COMPLETED'))
+  await retryChapterProcessing('b1', 'c1')
+  expect(vi.mocked(characters.analyzeCharacterRoster).mock.calls.map(([, chapterId]) => chapterId)).toEqual(['c1', 'c1'])
+  expect(jobs.reconcileJob).not.toHaveBeenCalled()
 })
 
 it('rechecks a reconciled partial result before chapter retry and repairs only unfinished windows', async () => {
@@ -624,7 +743,7 @@ it('preserves other failed tasks when retrying one window and does not claim who
   expect(readSnapshot().message).toContain('还有未完成窗口')
 })
 
-it('locks retry planning and refuses overlapping or ambiguous paid requests', async () => {
+it('locks retry planning and refuses unbound requests without a verifiable scope', async () => {
   await start()
   let release!: () => void
   vi.mocked(books.fetchProcessingStatus).mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ active_jobs: 0 }) }))
@@ -777,7 +896,7 @@ it('cancels a queued chapter before people are dispatched, without stopping foll
   expect(jobs.createJob).toHaveBeenCalledTimes(4)
 })
 
-it('pauses a submission that returns after cancellation and refuses to replay an ambiguous result', async () => {
+it('pauses a late submission and refuses to replay it without its original window identity', async () => {
   let finishSubmission!: (job: JobDetailOut) => void
   vi.mocked(jobs.createJob).mockImplementationOnce(() => new Promise(resolve => { finishSubmission = resolve }))
   const run = runBatchProcessing({ bookId: 'b1', bookVersionId: 'v1', requested: [chapter], plans: [{ chapter, estimate }],

@@ -35,7 +35,7 @@ from ..domain.jobs import (
 from ..domain.recovery import JobRecoveryOut
 from ..jobs.local_finalization import settlement_progress
 from ..jobs.occupancy import guard_active_target
-from ..jobs.resumption import admit_job_resume, guard_job_resumption
+from ..jobs.resumption import admit_job_resume, guard_job_resumption, refresh_roster_limits
 from ..jobs.scheduler import reconcile_job, run_job
 from ..jobs.service import (
     create_inference_job,
@@ -49,6 +49,7 @@ from ..storage.models import (
     Book,
     BookVersion,
     Chapter,
+    InferenceRun,
     Job,
     JobRequestKey,
     JobWindow,
@@ -392,8 +393,16 @@ def reconcile_job_route(
         if job.state is not JobState.NEEDS_RECONCILIATION:
             raise ApiError(ErrorCode.RESOURCE_CONFLICT,
                            "任务已不处于结果待核对状态，请重新读取任务详情")
+        if payload.expected_calls is not None:
+            calls = session.scalar(select(func.count()).select_from(InferenceRun)
+                                   .where(InferenceRun.job_id == job.id))
+            if calls != payload.expected_calls:
+                raise ApiError(ErrorCode.RESOURCE_CONFLICT,
+                               "原任务已有新的调用记录，本次未重复操作，请刷新任务。")
         if payload.action == "retry":
             guard_job_resumption(session, request.app.state.settings, job)
+            if job.kind is JobKind.CHARACTER_ROSTER:
+                refresh_roster_limits(session, request.app.state.settings, job)
         result = reconcile_job(session, job, action=payload.action)
         state = job.state.value
     if payload.action == "retry":

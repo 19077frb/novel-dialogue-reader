@@ -102,8 +102,8 @@ from .roster import run_character_roster_job
 from .service import (
     credential_mode_of,
     credential_reference,
+    processing_snapshot,
     profile_for_job,
-    profile_snapshot,
     spent_tokens,
 )
 
@@ -1701,7 +1701,7 @@ def _run_job(
         credential_ref = credential_reference(profile)
         strong_profile = _strong_profile(session, job)
         strong_snapshot = (
-            profile_snapshot(strong_profile, (snapshot or {}).get("inference_options"))
+            processing_snapshot(strong_profile, (snapshot or {}).get("inference_options"), settings)
             if strong_profile is not None
             else None
         )
@@ -2284,8 +2284,9 @@ def _run_job(
                                 snippet = f"；原始输出片段：{raw_body[:160]}"
                         job.last_error = f"{error.code.value}: {error.message}{snippet}"
                         if error.kind is ProviderErrorKind.INVALID_OUTPUT:
-                            pause_for_output(job, job.last_error, window_id=window.window_id,
-                                             windows_done=done, calls=calls)
+                            pause_for_output(job, job.last_error, error=error,
+                                             window_id=window.window_id, windows_done=done,
+                                             calls=calls)
                         session.commit()
                         outcome.state = job.state
                         log_event("job_blocked", level=logging.WARNING, job_id=job_id,

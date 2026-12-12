@@ -4,7 +4,7 @@ import { createJob, pauseJob, fetchRecentJobs } from '../api/jobs'
 import type { CreateJobInput } from '../api/jobs'
 import type { JobDetailOut } from '../api/types'
 import { mapWithConcurrency, inSharedTaskPool } from './concurrency'
-import { checkJobScope, recoveryHint } from './retrySafety'
+import { checkJobScope, dispatchBlock } from './retrySafety'
 import { waitForJobCompletion } from './jobCompletion'
 import { readJournal, writeJournal, withWorkflowLock, assertWorkflowOwnership } from './journal'
 import { getAdmissions } from './workQueue'
@@ -162,7 +162,7 @@ export function runSingleWorkflow(work: SingleWorkflow, restoring = false): Prom
               publish(work); return null
             }
           }
-          if (stopDispatch && !task.job) { task.error ??= '前序任务结果尚不明确，本窗口未派发'; publish(work); return null }
+          if (stopDispatch && !task.job) { task.error ??= '前序任务需要处理，本窗口未派发'; publish(work); return null }
           if (!task.job) {
             task.submitted = true
             publish(work)
@@ -181,7 +181,7 @@ export function runSingleWorkflow(work: SingleWorkflow, restoring = false): Prom
             publish(work)
           })
           task.job = result
-          const hint = recoveryHint(result)
+          const hint = dispatchBlock(result)
           if (hint) { stopDispatch = true; task.error = hint }
           await observeServiceJob(task.input.profileId ?? '', result)
           window.dispatchEvent(new CustomEvent('ndr:window-completed', { detail: {
@@ -202,7 +202,7 @@ export function runSingleWorkflow(work: SingleWorkflow, restoring = false): Prom
       await Promise.all(pauseRequests.values())
       const failed = jobs.find(job => job && job.state !== 'COMPLETED')
       if (stopped()) throw controlError ?? new Error('本范围已安全停止，已保存结果保留。')
-      const hint = failed && recoveryHint(failed)
+      const hint = failed && dispatchBlock(failed)
       if (hint) throw new Error(hint)
       if (failed || jobs.some(job => !job)) throw new Error(failed?.last_error ?? (failed ? `窗口任务结束于 ${failed.state}` : '任务结果尚不明确，请查看窗口任务详情，勿重复提交'))
       if (work.completeChapter && work.chapterId) await completeChapterProcessing(work.bookId, work.chapterId, work.versionId)

@@ -135,8 +135,8 @@ def recovery_actions(
             ),
             RecoveryActionOut(
                 action="reconcile_retry",
-                label="确认重发这些窗口",
-                detail="只有在你确认“重复计费可以接受”时才选择：确认后会启动后台执行，重新调用模型。",
+                label="重试原任务",
+                detail="点击即重试结果未知的请求，已完成的部分会保留。",
                 paid=True,
                 endpoint="POST /api/jobs/{id}/reconcile",
             ),
@@ -164,7 +164,7 @@ def recovery_summary(state: JobState, *, remaining_windows: int, unknown_runs: i
         return "达到预算上限后停止：没有继续产生调用，剩余窗口保持未处理。"
     if state is JobState.NEEDS_RECONCILIATION:
         return (
-            f"有 {unknown_runs} 次调用结果未知：系统**不会**自动重发，请选择保留未知或确认重发。"
+            f"有 {unknown_runs} 次调用结果未知，不会自动重发。可保留记录，也可直接重试。"
         )
     return "任务失败：已完成窗口与标注保持有效，原文始终可读。"
 
