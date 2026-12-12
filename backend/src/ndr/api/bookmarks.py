@@ -24,6 +24,7 @@ def output(row: Bookmark, title: str | None) -> BookmarkOut:
         chapter_id=row.chapter_id,
         chapter_title=title or "未命名章节",
         position_cp=row.position_cp,
+        volume_number=row.volume_number,
         excerpt=row.excerpt,
         note=row.note,
         version=row.version,

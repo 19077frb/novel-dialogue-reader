@@ -31,6 +31,7 @@ export const useReaderLayoutStore = create<{
   textWidthStorageError: boolean
   rememberTextWidth: (width: number) => void
   toggleSidebar: () => void
+  openVolumeBookmarks: (bookId: string) => void
   setSidebarSize: (size: number) => void
   setTab: (bookId: string, tab: ReaderTab) => void
 }>((set) => ({
@@ -48,6 +49,9 @@ export const useReaderLayoutStore = create<{
     set({ textWidth, textWidthStorageError })
   },
   toggleSidebar: () => set(state => ({ sidebarOpen: !state.sidebarOpen })),
+  openVolumeBookmarks: bookId => set(state => state.tabs[bookId] ? state : {
+    sidebarOpen: true, tabs: { ...state.tabs, [bookId]: 'bookmarks' },
+  }),
   setSidebarSize: size => {
     if (!Number.isFinite(size)) return
     const sidebarSize = Math.max(18, Math.min(40, size))

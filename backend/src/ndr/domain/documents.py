@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import UUID
 
 from pydantic import Field
 
@@ -64,6 +65,7 @@ class ChapterOut(ApiModel):
     id: str
     ordinal: int
     title: str | None = None
+    filter_title: str | None = Field(default=None, description="合卷去除附加卷名的章节过滤用标题")
     start_cp: int = Field(ge=0)
     end_cp: int = Field(ge=0)
     source_href: str | None = None
@@ -150,6 +152,32 @@ class ReadingProgressOut(ApiModel):
     read_position_chapter_id: str | None = None
     reading_mode: ReadingMode
     version: int = Field(ge=1)
+
+
+class VolumeIn(ApiModel):
+    book_id: str = Field(min_length=1)
+    book_version_id: str = Field(min_length=1)
+    title: str = Field(default="", max_length=512)
+
+
+class MergeBooksIn(ApiModel):
+    title: str = Field(min_length=1, max_length=512)
+    volumes: list[VolumeIn] = Field(min_length=2)
+    request_id: UUID
+
+
+class MergeResult(ApiModel):
+    book_id: str
+    book_version_id: str
+    job_id: str
+    volume_count: int
+    chapter_count: int = 0
+    character_count: int = 0
+    annotation_count: int = 0
+    reading_positions: int = 0
+    copied_bookmarks: int = 0
+    warnings: list[str] = Field(default_factory=list)
+    reused: bool = False
 
 
 class ImportResult(ApiModel):

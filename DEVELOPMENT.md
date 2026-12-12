@@ -82,6 +82,7 @@ uv run --project backend alembic -c backend/alembic.ini upgrade head
 | --- | --- | --- |
 | HTTP 接口 | 后端 `api/` 路由、`domain/` 类型与枚举 | 前端 `api/` 的调用和生成类型，按[接口生成步骤](#开发环境与接口生成)同步 |
 | 书籍与位置 | `ingest/` 导入、`quotes/` 扫描和定位、`exports/` 快照与生成 | [原文坐标和源映射](docs/CONTRACTS.md#原文坐标与导入)、目录锚点、注音与图片 |
+| 合并分卷 | `ingest/volumes.py` 准备文件并提交快照，`volume_copy.py` 转换卷内坐标与引用，`toc.py` 解释卷界 | [分卷快照](docs/CONTRACTS.md#分卷快照)、人物历史、首读起点与重复提交 |
 | 人物与可见性 | `characters/` 管理人物资料、身份与合并，`speakers/` 管理说话人 | [身份与颜色](docs/CONTRACTS.md#人物身份与颜色)、[初读与重读](docs/CONTRACTS.md#初读重读阅读位置与书签)、稳定 ID 和人工保护 |
 | 对白归属 | `context/` 规划窗口和预算，`llm/` 定义协议和校验，`scenes/` 应用标注 | 人物输入、场景状态、`corrections/` 的更正、撤销和依赖失效 |
 | 任务执行 | `jobs/` 准入、派发、计量与重试，`recovery/` 恢复，`storage/` 持久化 | [模型请求版本](docs/CONTRACTS.md#模型请求版本与身份资料)、[重试与恢复](docs/CONTRACTS.md#重试协议与恢复)、缓存和幂等键 |
@@ -144,6 +145,7 @@ npm --prefix frontend run check:dependencies
 | 改动 | 重点检查 | 可从这些用例入手 |
 | --- | --- | --- |
 | 导入、导出与回导 | 正文、注音、段落位置、未标注对白和原有书签 | `test_epub_ingest.py`、`test_export_annotation_roundtrip.py`、`test_bookmarks.py` |
+| 合卷和续读 | 两种来源、同名人物、卷间重扫、纯图片章节和起点选择前的调度 | `test_volume_merge.py`、`test_reading_progress.py`、`ReaderPage.test.tsx`、`volumes.spec.ts` |
 | 人物与身份 | 主人公、同名人物、合并与修订、初读可见范围 | `test_character_facts.py`、`test_character_directory.py`、`test_visibility.py` |
 | 人物修复与对白编译 | 失败组的调用来源、场景切换、证据不足时保留未知、人工锁定 | `test_roster_pipeline.py`、`test_expression_compiler.py`、`test_attribution_engine.py` |
 | 调度与恢复 | 同键复用、不同请求冲突、未知用量、检查点和回执恢复 | `test_job_request_keys.py`、`test_expression_pipeline.py`、`test_local_write_recovery.py` |

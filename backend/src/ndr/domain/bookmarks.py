@@ -24,6 +24,7 @@ class BookmarkOut(ApiModel):
     chapter_id: str
     chapter_title: str
     position_cp: int
+    volume_number: int | None = Field(default=None, ge=1)
     excerpt: str
     note: str
     version: int

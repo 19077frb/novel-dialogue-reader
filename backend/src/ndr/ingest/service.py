@@ -412,16 +412,17 @@ def _insert_chapters(session: Session, version: BookVersion, parsed: ParsedBook)
     return [row.id for row in rows]
 
 
+def insert_rows(session: Session, table: Table, rows: Iterator[dict[str, object]]) -> None:
+    statement = table.insert()
+    while batch := list(islice(rows, 500)):
+        session.execute(statement, batch)
+
+
 def _insert_document_rows(
     session: Session, version_id: str, parsed: ParsedBook, chapter_ids: list[str],
 ) -> None:
     # 章节主键已生成。逐批执行保留列默认值，避免整本书的 ORM 对象积压到 flush。
-    def write(table: Table, rows: Iterator[dict[str, object]]) -> None:
-        statement = table.insert()
-        while batch := list(islice(rows, 500)):
-            session.execute(statement, batch)
-
-    write(ContentNode.__table__, (
+    insert_rows(session, ContentNode.__table__, (
         dict(
             chapter_id=chapter_ids[node.chapter_ordinal],
             node_id=node.node_id,
@@ -433,7 +434,7 @@ def _insert_document_rows(
         )
         for node in parsed.nodes
     ))
-    write(TextMapping.__table__, (
+    insert_rows(session, TextMapping.__table__, (
         dict(
             book_version_id=version_id,
             chapter_id=(

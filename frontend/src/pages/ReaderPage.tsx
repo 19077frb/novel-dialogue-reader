@@ -111,6 +111,12 @@ export default function ReaderPage() {
   }, [bookId, sidebarTab])
 
   const book = useBook(bookId)
+  const isVolumeSet = book.data?.format === 'SET'
+  const openVolumeBookmarks = useReaderLayoutStore(state => state.openVolumeBookmarks)
+  const choosingVolume = isVolumeSet && !book.data?.read_position_version_id && !requestedChapterId && requestedPosition === null
+  useEffect(() => {
+    if (bookId && choosingVolume) openVolumeBookmarks(bookId)
+  }, [bookId, choosingVolume, openVolumeBookmarks])
 
   const contentScope = JSON.stringify([bookId, book.data?.active_version_id, chapterId])
   const cursor = pageCursor.scope === contentScope ? pageCursor.cursor : null
@@ -310,11 +316,12 @@ export default function ReaderPage() {
   const handleScroll = useCallback(() => {
     const container = documentRef.current
     if (!container || container.dataset.layoutAdjusting === 'true') return
+    if (choosingVolume && !container.scrollTop && container.getBoundingClientRect().top >= 0) return
     const anchor = visibleAnchor(container)
     if (!anchor || content.isFetching || content.data?.chapter_id !== chapterId || chapterTopPending.current) return
     if (pureReading && anchor.chapterId) setVisibleChapterId(anchor.chapterId)
     persist({ ...anchor, mode: readingMode })
-  }, [persist, readingMode, content.isFetching, content.data, chapterId, pureReading])
+  }, [persist, readingMode, content.isFetching, content.data, chapterId, pureReading, choosingVolume])
 
   useEffect(() => {
     window.addEventListener('scroll', handleScroll, { passive: true })
@@ -409,11 +416,7 @@ export default function ReaderPage() {
 
   if (!bookId) return <p className="status-error">缺少书籍 ID。</p>
 
-  const encodingLabel = book.data?.active_version
-    ? book.data.active_version.encoding === 'xml'
-      ? 'EPUB'
-      : book.data.active_version.encoding
-    : ''
+  const encodingLabel = book.data?.format === 'TXT' ? book.data.active_version?.encoding : null
 
   return (
     <div className="ndr-page ndr-reader" data-focus-mode={pureReading}>
@@ -422,9 +425,11 @@ export default function ReaderPage() {
         <div>
           <h2>{book.data?.title ?? '载入中…'}</h2>
           <p className="hint">
-            {book.data?.format ?? ''}
+            {isVolumeSet ? '合卷' : book.data?.format}
             {encodingLabel ? ` · ${encodingLabel}` : ''}
-            {book.data ? ` · 最后读到：${book.data.last_read_chapter_title ?? activeChapter?.title ?? '尚未记录'}` : ''}
+            {book.data && (book.data.read_position_version_id
+              ? ` · 最后读到 ${chapters.data?.find(ch => ch.id === book.data?.read_position_chapter_id)?.title ?? book.data.last_read_chapter_title ?? '尚未记录'}`
+              : ' · 从开头阅读')}
           </p>
         </div>
         <BookNavigation bookId={bookId} currentPage="read" chapterId={chapterId}
@@ -480,13 +485,15 @@ export default function ReaderPage() {
             <ReadErrorNotice label="目录读取失败" query={chapters} />
           )}
           <ReaderBatchMessage bookId={bookId} />
-          <AutomaticProcessing bookId={bookId} bookVersionId={book.data?.active_version_id} chapterId={pureReading ? visibleChapterId ?? chapterId : chapterId} />
+          <AutomaticProcessing bookId={bookId} bookVersionId={book.data?.active_version_id}
+            chapterId={pureReading ? visibleChapterId ?? chapterId : chapterId} choosingVolume={choosingVolume} />
           {chapters.isPending && <p className="hint">正在读取目录…</p>}
           </div>
           {(sidebarTab === 'bookmarks' || visitedBookmarks[bookId]) && <div key={bookId} id="bookmark-panel" role="tabpanel" aria-labelledby="bookmark-tab" hidden={sidebarTab !== 'bookmarks'}>
-            <p className="hint">点击正文段落旁的书签按钮保存书签。</p>
-            <BookmarkList bookId={bookId} activeVersionId={book.data?.active_version_id} />
-            <Link className="ndr-button" to={`/books/${bookId}/bookmarks`}>打开独立书签页</Link>
+            {!isVolumeSet && <p className="hint">点击正文段落旁的书签按钮保存书签。</p>}
+            <BookmarkList bookId={bookId} activeVersionId={book.data?.active_version_id} volumePicker={isVolumeSet} />
+            {choosingVolume && settings.autoProcessing && <p className="hint">选好起点后再自动提前处理。</p>}
+            <Link className="ndr-button" to={`/books/${bookId}/bookmarks`}>{isVolumeSet ? '管理书签与备注' : '打开独立书签页'}</Link>
           </div>}
         </aside>
       }>

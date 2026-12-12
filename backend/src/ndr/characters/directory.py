@@ -23,6 +23,7 @@ from ..domain.enums import (
     QuoteKind,
 )
 from ..ingest.query import load_canonical_text
+from ..ingest.toc import volume_starts
 from ..storage.models import (
     Annotation,
     BookCharacter,
@@ -105,8 +106,16 @@ def directory(
         groups, presentations, colors = color_projection(session, version.id, characters=characters)
     else:
         groups = _groups(session, version, SpeakerGroup.character_id.is_(None))
+    volumes = sorted(volume_starts(version).items(), reverse=True)
+
+    def first_volume(row):
+        if row.first_seen_cp is None:
+            return None
+        return next((name for cp, name in volumes if cp <= row.first_seen_cp), None)
+
     entries = [
-        CharacterDirectoryOut(**_character_out(row).model_dump(), version=row.version)
+        CharacterDirectoryOut(**_character_out(row).model_dump(), version=row.version,
+                              first_volume=first_volume(row))
         for row in characters
     ]
     for group in groups:

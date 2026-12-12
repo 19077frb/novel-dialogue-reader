@@ -7,6 +7,8 @@ import * as annotationsApi from '../src/api/annotations'
 import * as booksApi from '../src/api/books'
 import * as bookmarksApi from '../src/api/bookmarks'
 import * as batch from '../src/components/BatchProcessor'
+import * as profiles from '../src/api/profiles'
+import { updateProcessingPreferences } from '../src/processing/preferences'
 import * as automatic from '../src/processing/autoProcessing'
 import type { ChapterOut, ContentNodeOut } from '../src/api/types'
 import ReaderPage, { findReadingAnchor } from '../src/pages/ReaderPage'
@@ -789,6 +791,44 @@ describe('ReaderPage', () => {
       view.unmount(); fetchMarks.mockRestore()
       if (descriptor) Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor)
       else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+  })
+
+  it('合卷等读者选定起点才调度自动处理，保存位置后不强制切回书签', async () => {
+    useReaderLayoutStore.setState({ sidebarOpen: false })
+    vi.mocked(booksApi.fetchBook).mockResolvedValue({ ...BOOK, format: 'SET', read_position_cp: 0, read_position_version_id: null })
+    vi.spyOn(bookmarksApi, 'fetchBookmarks').mockResolvedValue({ items: [{
+      id: 'm', book_id: 'b1', book_version_id: 'v1', chapter_id: 'c2', chapter_title: '第二章',
+      position_cp: 21, volume_number: 2, note: '上次读到', excerpt: '', version: 1, created_at: '2026-09-28T00:00:00Z',
+      updated_at: '2026-09-28T00:00:00Z',
+    }], next_cursor: null })
+    vi.spyOn(profiles, 'fetchProfiles').mockResolvedValue([{ id: 'p' }] as never)
+    const schedule = vi.spyOn(automatic, 'scheduleAutomaticProcessing').mockResolvedValue(undefined)
+    updateProcessingPreferences({ profileId: 'p' })
+    updateGeneralSettings({ autoProcessing: true })
+    vi.useFakeTimers()
+    const view = renderRoute('/books/:bookId/read', <ReaderPage />, '/books/b1/read')
+    const tick = async () => {
+      // Flush dependent query results before advancing the automatic processing timer.
+      for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(800) })
+    }
+    try {
+      await tick()
+      expect(screen.getByRole('tab', { name: '书签' })).toHaveAttribute('aria-selected', 'true')
+      expect(schedule).not.toHaveBeenCalled()
+      expect(booksApi.saveReadingProgress).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('link', { name: /跳转阅读，第 2 卷/ }))
+      await tick()
+      fireEvent.click(screen.getByRole('tab', { name: '目录' }))
+      await tick()
+      expect(screen.getByRole('tab', { name: '目录' })).toHaveAttribute('aria-selected', 'true')
+      expect(schedule).toHaveBeenCalled()
+      expect(schedule.mock.calls.every(([, , chapterId]) => chapterId === 'c2')).toBe(true)
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+      updateGeneralSettings({ autoProcessing: false })
+      updateProcessingPreferences({ profileId: '' })
     }
   })
 

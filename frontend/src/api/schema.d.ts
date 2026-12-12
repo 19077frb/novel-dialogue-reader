@@ -77,6 +77,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/books/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按顺序合并书架分卷 */
+        post: operations["merge_books_route_api_books_merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/books/merge-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按顺序合并多份 TXT 或 EPUB 文件 */
+        post: operations["merge_files_route_api_books_merge_files_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/books/import": {
         parameters: {
             query?: never;
@@ -1394,6 +1428,28 @@ export interface components {
              */
             title?: string | null;
         };
+        /** Body_merge_files_route_api_books_merge_files_post */
+        Body_merge_files_route_api_books_merge_files_post: {
+            /** Files */
+            files: string[];
+            /** Title */
+            title: string;
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /**
+             * Titles
+             * @description 按文件顺序提供各卷标题
+             */
+            titles?: string[] | null;
+            /**
+             * Encoding
+             * @description TXT 编码，留空逐文件检测
+             */
+            encoding?: string | null;
+        };
         /** BookCharacterOut */
         BookCharacterOut: {
             /** Character Id */
@@ -1428,7 +1484,7 @@ export interface components {
          * BookFormat
          * @enum {string}
          */
-        BookFormat: "TXT" | "EPUB";
+        BookFormat: "TXT" | "EPUB" | "SET";
         /** BookOut */
         BookOut: {
             /** Id */
@@ -1519,6 +1575,8 @@ export interface components {
             chapter_title: string;
             /** Position Cp */
             position_cp: number;
+            /** Volume Number */
+            volume_number?: number | null;
             /** Excerpt */
             excerpt: string;
             /** Note */
@@ -1576,6 +1634,11 @@ export interface components {
             ordinal: number;
             /** Title */
             title?: string | null;
+            /**
+             * Filter Title
+             * @description 合卷去除附加卷名的章节过滤用标题
+             */
+            filter_title?: string | null;
             /** Start Cp */
             start_cp: number;
             /** End Cp */
@@ -1773,6 +1836,8 @@ export interface components {
              * @enum {string}
              */
             confirmation_source: "model" | "automatic" | "manual" | "legacy" | "imported";
+            /** First Volume */
+            first_volume?: string | null;
             /** Color Index */
             color_index?: number | null;
             /** Preferred Color Index */
@@ -2266,6 +2331,15 @@ export interface components {
         /** DataEnvelope[LocateOut] */
         DataEnvelope_LocateOut_: {
             data: components["schemas"]["LocateOut"];
+            /**
+             * Request Id
+             * @description 本次请求的追踪 ID，与响应头 X-Request-ID 一致。
+             */
+            request_id: string;
+        };
+        /** DataEnvelope[MergeResult] */
+        DataEnvelope_MergeResult_: {
+            data: components["schemas"]["MergeResult"];
             /**
              * Request Id
              * @description 本次请求的追踪 ID，与响应头 X-Request-ID 一致。
@@ -3140,6 +3214,61 @@ export interface components {
             synthetic: boolean;
             /** Text */
             text: string;
+        };
+        /** MergeBooksIn */
+        MergeBooksIn: {
+            /** Title */
+            title: string;
+            /** Volumes */
+            volumes: components["schemas"]["VolumeIn"][];
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+        };
+        /** MergeResult */
+        MergeResult: {
+            /** Book Id */
+            book_id: string;
+            /** Book Version Id */
+            book_version_id: string;
+            /** Job Id */
+            job_id: string;
+            /** Volume Count */
+            volume_count: number;
+            /**
+             * Chapter Count
+             * @default 0
+             */
+            chapter_count: number;
+            /**
+             * Character Count
+             * @default 0
+             */
+            character_count: number;
+            /**
+             * Annotation Count
+             * @default 0
+             */
+            annotation_count: number;
+            /**
+             * Reading Positions
+             * @default 0
+             */
+            reading_positions: number;
+            /**
+             * Copied Bookmarks
+             * @default 0
+             */
+            copied_bookmarks: number;
+            /** Warnings */
+            warnings?: string[];
+            /**
+             * Reused
+             * @default false
+             */
+            reused: boolean;
         };
         /** ModelProfileCreate */
         ModelProfileCreate: {
@@ -4074,6 +4203,18 @@ export interface components {
          * @enum {string}
          */
         VisibilityPolicy: "position_safe" | "reread";
+        /** VolumeIn */
+        VolumeIn: {
+            /** Book Id */
+            book_id: string;
+            /** Book Version Id */
+            book_version_id: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+        };
         /** DataEnvelope */
         DataEnvelope: {
             /** Data */
@@ -4259,6 +4400,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    merge_books_route_api_books_merge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MergeBooksIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataEnvelope_MergeResult_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    merge_files_route_api_books_merge_files_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_merge_files_route_api_books_merge_files_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataEnvelope_MergeResult_"];
+                };
             };
             /** @description Validation Error */
             422: {

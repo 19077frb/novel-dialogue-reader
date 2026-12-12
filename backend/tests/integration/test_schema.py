@@ -44,6 +44,7 @@ from ndr.storage.models import (
     Annotation,
     Book,
     BookCharacter,
+    Bookmark,
     BookVersion,
     Chapter,
     Job,
@@ -91,6 +92,14 @@ def test_reading_chapter_migration_keeps_legacy_progress_and_indexes(tmp_setting
             session.execute(text(
                 "UPDATE books SET read_position_cp=13, read_position_version_id=:version"
             ), {"version": version_id})
+            chapter_id = str(uuid4())
+            session.add(Chapter(id=chapter_id, book_version_id=version_id, ordinal=0, title="章名",
+                                start_cp=0, end_cp=22))
+            session.flush()
+            session.execute(Bookmark.__table__.insert().values(
+                book_id=book_id, book_version_id=version_id, chapter_id=chapter_id,
+                position_cp=13, excerpt="选段", note="旧书签",
+            ))
         indexes = inspect(engine).get_indexes("books")
         run_migrations(tmp_settings)
         assert inspect(engine).get_indexes("books") == indexes
@@ -99,11 +108,16 @@ def test_reading_chapter_migration_keeps_legacy_progress_and_indexes(tmp_setting
                 "SELECT id, read_position_cp, read_position_version_id, read_position_chapter_id"
                 " FROM books"
             )).one() == (book_id, 13, version_id, None)
+            assert connection.execute(text(
+                "SELECT volume_number, note FROM bookmarks"
+            )).one() == (None, "旧书签")
         command.downgrade(build_alembic_config(tmp_settings), "0026")
         assert "read_position_chapter_id" not in {
             column["name"] for column in inspect(engine).get_columns("books")
         }
         with engine.connect() as connection:
+            assert "volume_number" not in {c["name"] for c in inspect(engine).get_columns("bookmarks")}
+            assert connection.execute(text("SELECT note FROM bookmarks")).scalar() == "旧书签"
             assert connection.execute(text(
                 "SELECT id, read_position_cp, read_position_version_id FROM books"
             )).one() == (book_id, 13, version_id)

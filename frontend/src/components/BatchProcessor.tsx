@@ -514,7 +514,7 @@ async function prepareBatchRetry(bookId: string, taskId: string, wholeChapter: b
     if (book.active_version_id !== saved.execution.bookVersionId) throw new Error('书籍版本已改变，请重新进入预览与处理。')
     const chapter = chapters.find(item => item.id === task.chapterId)
     if (!chapter) throw new Error('章节已不存在，请重新读取目录。')
-    const filterReason = chapterFilterReason(chapter.title, getGeneralSettings())
+    const filterReason = chapterFilterReason(chapter, getGeneralSettings())
     if (filterReason) throw new Error(filterReason)
     const estimate = await estimateRange(bookId, { bookVersionId: saved.execution.bookVersionId,
       range: { chapterId: chapter.id, startCp: chapter.start_cp, endCp: chapter.end_cp, dialogueStrategy: saved.execution.preferences.dialogueStrategy }, readingMode: 'reread',
@@ -917,7 +917,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
   const setError = onError
   const setTokenLimitText = onTokenLimit
   const stopRef = { current: false }
-    const selectedPlans: ChapterPlan[] = plans.filter(({ chapter }) => !chapterFilterReason(chapter.title, chapterFilter)
+    const selectedPlans: ChapterPlan[] = plans.filter(({ chapter }) => !chapterFilterReason(chapter, chapterFilter)
       && (forceReprocess || !chapter.dialogue_processed)).map(plan => ({ ...plan,
       cancelled: plan.cancelled || Boolean(restoredSnapshot?.stopRequested) || restoredSnapshot?.chapterStates[plan.chapter.id]?.state === 'stopped' || restoredSnapshot?.chapterStates[plan.chapter.id]?.cancelRequested }))
     selectedPlans.forEach(plan => chapterStopRequests.get(bookId)?.delete(plan.chapter.id))
@@ -1003,11 +1003,11 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
       chapterStates: { ...(retryTaskId ? batchSnapshots.get(bookId)?.chapterStates : {}), ...Object.fromEntries(requested.map((chapter) => {
         const plan = selectedPlans.find((item) => item.chapter.id === chapter.id)
         return [chapter.id, {
-          state: plan ? 'queued' : chapterFilterReason(chapter.title, chapterFilter) ? 'skipped' : chapter.dialogue_processed ? 'processed' : 'unprocessed',
+          state: plan ? 'queued' : chapterFilterReason(chapter, chapterFilter) ? 'skipped' : chapter.dialogue_processed ? 'processed' : 'unprocessed',
           completedWindows: restoredSnapshot?.chapterStates[chapter.id]?.completedWindows ?? plan?.completedWindows ?? 0,
           totalWindows: plan?.totalWindows ?? plan?.estimate.windows?.length ?? 0,
           pendingTasks: plan ? (plan.estimate.windows?.length ?? 0) + (plan.reuseRoster ? 0 : 1) : 0,
-          error: chapterFilterReason(chapter.title, chapterFilter),
+          error: chapterFilterReason(chapter, chapterFilter),
           manualStatusCleared: true,
           ...restoredSnapshot?.chapterStates[chapter.id],
         } satisfies ChapterProcessingProgress]
@@ -1061,7 +1061,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
         || task.state === 'failed' && !task.retryable).map(task => task.chapterId))
       const seen = new Set(selectedPlans.filter(plan => !plan.cancelled || runningChapters.has(plan.chapter.id)).map(plan => plan.chapter.id))
       const fresh = additions.filter(plan => {
-        if (chapterFilterReason(plan.chapter.title, chapterFilter) || plan.chapter.dialogue_processed || seen.has(plan.chapter.id)) return false
+        if (chapterFilterReason(plan.chapter, chapterFilter) || plan.chapter.dialogue_processed || seen.has(plan.chapter.id)) return false
         seen.add(plan.chapter.id)
         return true
       })
@@ -1437,7 +1437,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
 
     try {
       if (selectedPlans.length === 0) {
-        const filtered = requested.filter(chapter => chapterFilterReason(chapter.title, chapterFilter)).length
+        const filtered = requested.filter(chapter => chapterFilterReason(chapter, chapterFilter)).length
         const message = filtered ? `自动跳过处理 ${filtered} 章，其余章节已处理；本次范围已检查完成。`
           : `所选 ${requested.length} 章均已处理，可直接查看已有结果。`
         setProgress(message)
@@ -1487,7 +1487,7 @@ async function runBatchInternal({ bookId, bookVersionId, requested, plans, prefe
       )
       if (abortOutcome?.status === 'rejected') throw abortOutcome.reason
       const selectedCount = new Set([...selectedPlans, ...directRetryPlans].map(plan => plan.chapter.id)).size
-      const filteredCount = requested.filter(chapter => chapterFilterReason(chapter.title, chapterFilter)).length
+      const filteredCount = requested.filter(chapter => chapterFilterReason(chapter, chapterFilter)).length
       const skipped = requested.length - selectedCount - filteredCount
       const succeededCount = selectedCount - failedChapterIds.size - skippedEmptyChapterIds.size - cancelledChapterIds.size
       const emptySummary = (filteredCount ? `，按名单自动跳过 ${filteredCount} 章` : '')
@@ -1579,7 +1579,7 @@ function BatchForm({ bookId, bookVersionId, chapters, profiles, initialChapterId
     const end = chapters.findIndex(chapter => chapter.id === lastId)
     const requested = start >= 0 && end >= start ? chapters.slice(start, end + 1) : []
     const chapterFilter = normalizeChapterFilter(settings)
-    const eligible = requested.filter(chapter => !chapterFilterReason(chapter.title, chapterFilter))
+    const eligible = requested.filter(chapter => !chapterFilterReason(chapter, chapterFilter))
     const processed = eligible.filter(chapter => chapter.dialogue_processed).length
     const selected = forceReprocess ? eligible : eligible.filter(chapter => !chapter.dialogue_processed)
     const key = JSON.stringify([requested, forceReprocess, preferences, profile?.version, !!profile,

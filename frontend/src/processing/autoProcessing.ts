@@ -72,7 +72,7 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
     if (index < 0) return
     const requested = chapters.slice(index, index + Math.max(0, Math.min(100, lookAhead)) + 1)
     const selected = requested.filter(chapter => {
-      if (chapterFilterReason(chapter.title, chapterFilter)) return false
+      if (chapterFilterReason(chapter, chapterFilter)) return false
       if (chapter.dialogue_processed || session.attempted.has(`${bookVersionId}:${chapter.id}`)) return false
       if (hasUnresolvedChapterResult(bookId, bookVersionId, chapter.id)) {
         session.message = '本章请求结果尚不明确，请在预览与处理中查看任务详情后恢复。'
@@ -81,7 +81,7 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
       return true
     })
     if (selected.length === 0) {
-      const filtered = requested.filter(chapter => chapterFilterReason(chapter.title, chapterFilter)).length
+      const filtered = requested.filter(chapter => chapterFilterReason(chapter, chapterFilter)).length
       if (filtered) session.message = `按过滤名单自动跳过处理 ${filtered} 章。`
       session.checked = signature; return
     }

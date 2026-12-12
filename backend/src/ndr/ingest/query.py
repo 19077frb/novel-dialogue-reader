@@ -27,6 +27,7 @@ from ..domain.enums import ContentNodeType, ErrorCode
 from ..json_values import json_object
 from ..storage.models import Book, BookVersion, Chapter, ContentNode
 from ..storage.paths import resolve_within
+from .toc import set_filter_titles
 
 
 def version_out(version: BookVersion) -> BookVersionOut:
@@ -153,16 +154,18 @@ def list_books(
     return items, next_cursor
 
 
-def list_chapters(session: Session, version_id: str) -> list[ChapterOut]:
+def list_chapters(session: Session, version: BookVersion) -> list[ChapterOut]:
     stmt = (
         select(
             Chapter.id, Chapter.ordinal, Chapter.title, Chapter.start_cp, Chapter.end_cp,
             Chapter.source_href, Chapter.dialogue_processed, Chapter.processing_status_override,
         )
-        .where(Chapter.book_version_id == version_id)
+        .where(Chapter.book_version_id == version.id)
         .order_by(Chapter.ordinal)
     )
-    return [ChapterOut.model_validate(row) for row in session.execute(stmt).mappings()]
+    chapters = [ChapterOut.model_validate(row) for row in session.execute(stmt).mappings()]
+    set_filter_titles(version, chapters)
+    return chapters
 
 
 def processed_chapter_ids(session: Session, version_id: str) -> set[str]:

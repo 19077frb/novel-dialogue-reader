@@ -11,6 +11,8 @@ import type {
   CursorPageGap,
   CursorPageQuote,
   ImportResult,
+  MergeBooksIn,
+  MergeResult,
   JobDetailOut,
   QuoteNormalizationRefreshOut,
   QuoteNormalizationOut,
@@ -208,6 +210,27 @@ export function importBook(input: ImportInput, signal?: AbortSignal): Promise<Im
   if (input.encoding) form.append('encoding', input.encoding)
   if (input.title) form.append('title', input.title)
   return apiUpload<ImportResult>('/api/books/import', form, { signal })
+}
+
+export function mergeBooks(input: MergeBooksIn) {
+  return apiData<MergeResult>('/api/books/merge', { method: 'POST', body: input })
+}
+
+export function mergeFiles(input: {
+  title: string
+  request_id: string
+  volumes: { file: File; title: string }[]
+  encoding: string
+}) {
+  const form = new FormData()
+  form.append('title', input.title)
+  form.append('request_id', input.request_id)
+  if (input.encoding) form.append('encoding', input.encoding)
+  for (const volume of input.volumes) {
+    form.append('files', volume.file)
+    form.append('titles', volume.title)
+  }
+  return apiUpload<MergeResult>('/api/books/merge-files', form)
 }
 
 export interface ProgressInput {

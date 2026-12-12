@@ -153,7 +153,7 @@ function ChapterNavigationContent({ bookId, chapters, toc, activeChapterId, onSe
   const effectiveProgress = (chapter: ChapterOut): ChapterProcessingProgress => {
     const manual = manualUpdates[chapter.id]
     chapter = manual?.source === chapter ? manual.saved : chapter
-    const filterReason = chapterFilterReason(chapter.title, settings)
+    const filterReason = chapterFilterReason(chapter, settings)
     const original = processingStates[chapter.id]
     const recorded = original?.state === 'skipped' && !filterReason ? undefined : original
     if (filterReason && !recorded?.cancelRequested && !(recorded?.pendingTasks ?? 0)

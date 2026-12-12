@@ -257,7 +257,7 @@ def main() -> None:
             if name == "book":
                 return book.title
             if name == "catalogue":
-                return list_chapters(session, version.id)
+                return list_chapters(session, version)
             if name == "content":
                 return content_nodes(
                     session,

@@ -1,3 +1,5 @@
+import type { ChapterOut } from '../api/types'
+
 export interface ChapterFilter {
   chapterFilterEnabled: boolean
   chapterFilterMode: 'exact' | 'contains'
@@ -17,7 +19,8 @@ export function normalizeChapterFilter(value: Partial<ChapterFilter>): ChapterFi
       : defaultChapterFilter().chapterFilterTerms }
 }
 
-export function chapterFilterReason(title: string | null | undefined, filter: ChapterFilter): string | null {
+export function chapterFilterReason(chapter: Pick<ChapterOut, 'title' | 'filter_title'> | null | undefined, filter: ChapterFilter): string | null {
+  const title = chapter?.filter_title ?? chapter?.title
   if (!filter.chapterFilterEnabled || !title?.trim()) return null
   const name = title.trim()
   const term = filter.chapterFilterTerms.find(value => value.trim() && (filter.chapterFilterMode === 'exact'

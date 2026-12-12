@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -14,6 +14,8 @@ vi.mock(import('../src/api/books'), async original => ({
   queryKeys: (await original()).queryKeys,
   fetchBooks: vi.fn(),
   importBook: vi.fn(),
+  mergeBooks: vi.fn(),
+  mergeFiles: vi.fn(),
   fetchJob: vi.fn(),
   deleteBook: vi.fn(),
 }))
@@ -72,6 +74,66 @@ describe('LibraryPage', () => {
     id, title: '义妹人生', format: 'EPUB', import_status: 'COMPLETED',
     read_position_cp: 0, active_version: null, created_at: '2026-09-30T12:00:00Z',
   } as BookOut))
+
+  const combined = {
+    book_id: 'set', book_version_id: 'v', job_id: 'j', volume_count: 2, chapter_count: 3,
+    character_count: 1, annotation_count: 5, reading_positions: 1, copied_bookmarks: 0, warnings: [], reused: false,
+  }
+
+  it('拖入多卷去重和排序，失败重试沿用请求，改名后才创建新请求', async () => {
+    const merge = vi.mocked(books.mergeFiles).mockReset().mockRejectedValueOnce(new Error('连接中断'))
+      .mockRejectedValueOnce(new Error('第二卷需要重选')).mockResolvedValue(combined)
+    renderWithProviders(<LibraryPage />)
+    const [ten, two, extra] = ['晨雾 第十卷.txt', '晨雾 第二卷.epub', '附件.pdf'].map(name => new File([name], name))
+    fireEvent.drop(screen.getByTestId('import-dropzone'), { dataTransfer: { files: [ten, two, two, extra] } })
+    const dialog = within(await screen.findByRole('dialog', { name: '合并分卷' }))
+    const submit = dialog.getByRole('button', { name: '创建合卷' })
+    expect(submit).toBeDisabled()
+    expect(dialog.getByText(/请移除「附件.pdf」/)).toBeVisible()
+    const bad = dialog.getAllByLabelText(/第 \d+ 卷卷名/).findIndex(field => (field as HTMLInputElement).value === '附件.pdf')
+    await userEvent.click(dialog.getByRole('button', { name: `移除第 ${bad + 1} 卷` }))
+    expect(dialog.getByLabelText('第 1 卷卷名')).toHaveValue('晨雾 第二卷')
+    expect(dialog.getByLabelText('合卷书名')).toHaveValue('晨雾（合卷）')
+    await userEvent.click(submit)
+    await dialog.findByText('连接中断')
+    await userEvent.click(submit)
+    await dialog.findByText('第二卷需要重选')
+    fireEvent.change(dialog.getByLabelText('第 2 卷卷名'), { target: { value: '尾声' } })
+    await userEvent.click(submit)
+    expect(await dialog.findByRole('link', { name: '选择续读位置' })).toHaveAttribute('href', '/books/set/read')
+    const [first, retry, edited] = merge.mock.calls.map(([payload]) => payload)
+    expect(retry).toEqual(first)
+    expect(edited.request_id).not.toBe(first.request_id)
+    expect(edited.volumes).toEqual([{ file: two, title: '晨雾 第二卷' }, { file: ten, title: '尾声' }])
+    expect(mockedImport).not.toHaveBeenCalled()
+  })
+
+  it('书架换页、筛选、切换入口后仍按选择顺序提交原版本', async () => {
+    const all = Array.from({ length: 8 }, (_, i) => ({
+      ...duplicateBooks[0], id: 'b' + i, active_version_id: 'v' + i, title: '故事' + i,
+    }))
+    mockedFetchBooks.mockResolvedValueOnce({ items: all.slice(0, 6), next_cursor: 'next' })
+      .mockResolvedValue({ items: all.slice(6), next_cursor: null })
+    const merge = vi.mocked(books.mergeBooks).mockReset().mockResolvedValue(combined)
+    renderWithProviders(<LibraryPage />)
+    await screen.findByText('故事0')
+    await userEvent.click(screen.getByRole('button', { name: '合并分卷' }))
+    const dialog = within(screen.getByRole('dialog'))
+    const click = (name: string) => userEvent.click(dialog.getByRole('button', { name }))
+    await userEvent.click(dialog.getByRole('checkbox', { name: /故事4/ }))
+    await click('下一页')
+    await userEvent.click(await dialog.findByRole('checkbox', { name: /故事7/ }))
+    await userEvent.type(dialog.getByLabelText('筛选已加载的书'), '故事4')
+    expect(dialog.getByRole('checkbox', { name: /故事4/ })).toBeChecked()
+    await click('本地文件')
+    await click('书架选书')
+    await click('上移第 2 卷')
+    await click('创建合卷')
+    await dialog.findByText(/已加入书架/)
+    expect(merge.mock.calls[0][0].volumes).toEqual([7, 4].map(i => ({
+      book_id: 'b' + i, book_version_id: 'v' + i, title: '故事' + i,
+    })))
+  })
 
   it('按需翻页，失败可原页重试，跨页整理不改变每页的书籍范围', async () => {
     const [a, b, c, d] = ['甲', '乙', '丙', '丁'].map(title => ({ ...duplicateBooks[0], id: title, title }))
