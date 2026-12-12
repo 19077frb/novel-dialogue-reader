@@ -179,7 +179,7 @@ pwsh -File scripts/verify.ps1
 每个 pytest 进程从真实迁移生成空库模板，普通用例从模板复制独立书库。已有数据库不会被空模板覆盖。空库初始化、历史升级、回退及离线维护仍会执行真实迁移。模板不进入仓库或 Actions 缓存。
 
 - 常规测试运行期间，保存的应用设置指向 pytest 临时目录。共享书库夹具忽略工作目录的 `.env`，配置优先级测试使用自己的文件。进程环境变量仍可生效。
-- 需要离线模型时使用 `fake_provider_client`。它在配置副本中启用 FakeProvider。上传样例和创建模拟模型可复用 [corrections.py](backend/tests/fixtures/corrections.py)，统计 SQL 次数可复用 [database.py](backend/tests/fixtures/database.py) 的 `counted_queries`。
+- 普通书库夹具固定关闭 FakeProvider，即使进程中设置了 `NDR_ALLOW_FAKE_PROVIDER=1`。需要离线模型时使用 `fake_provider_client`，它在配置副本中启用 FakeProvider。上传样例和创建模拟模型可复用 [corrections.py](backend/tests/fixtures/corrections.py)，统计 SQL 次数可复用 [database.py](backend/tests/fixtures/database.py) 的 `counted_queries`。
 
 [回归工作流](.github/workflows/schema-indexes.yml) 对每个 PR 运行，包括仅改文档的 PR。主分支推送按工作流路径触发，任务分支推送本身不另跑一遍。新提交会取消同组旧运行，合并前核对最新结果。发布工作流独立执行，生产构建只生成网页资源。打包与发布见[发布指南](docs/RELEASING.md)。
 

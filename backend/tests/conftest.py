@@ -29,7 +29,10 @@ def tmp_settings(tmp_path: Path) -> Settings:
     """隔离的数据目录，避免测试触碰真实书库。"""
 
     # 测试绝不触碰真实的系统凭据库：显式使用会话凭据后端。
-    return Settings(_env_file=None, data_dir=tmp_path / "data", credential_backend="session")
+    return Settings(
+        _env_file=None, data_dir=tmp_path / "data",
+        credential_backend="session", allow_fake_provider=False,
+    )
 
 
 @pytest.fixture()
