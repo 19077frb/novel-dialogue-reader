@@ -23,6 +23,7 @@ import { ExportProgress } from './ExportProgress'
 import { ExportScopePicker } from './ExportScopePicker'
 import { ExportStylePreview } from './ExportStylePreview'
 import { OperationTimer, useOperationClock } from './OperationTimer'
+import { announceExportResult } from '../processing/taskActivity'
 import { useGeneralSettings } from '../settings/preferences'
 
 export interface ExportDialogProps {
@@ -82,10 +83,11 @@ export function ExportDialog({
 
   useEffect(() => {
     const next = artifactStatus.data
-    if (!next) return
+    if (!next || artifact?.id !== next.id || !['QUEUED', 'RUNNING'].includes(artifact.state)) return
+    announceExportResult(bookId, next.id, next.state)
     setArtifact((current) => current?.id === next.id && ['QUEUED', 'RUNNING'].includes(current.state)
       ? next : current)
-  }, [artifactStatus.data])
+  }, [artifactStatus.data, artifact?.id, artifact?.state, bookId])
 
   // 原生模态提供背景隔离及跨沙箱 iframe 的键盘焦点边界。
   const titleId = useId()

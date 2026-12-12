@@ -23,6 +23,9 @@ test('批量失败窗口可以直接重试，成功后目录和单章窗口显�
   await page.getByTestId('preview-step-range').click()
   await page.locator('.ndr-batch-advanced > summary').click()
   await page.getByTestId('batch-format-retries').fill('3')
+  const reader = await page.context().newPage()
+  await reader.goto(`/books/${bookId}/read`)
+  await reader.getByTestId('reader-focus-enter').click()
   let submissions = 0
   const failedJobId = randomUUID()
   let failedJob: Record<string, unknown> | undefined
@@ -51,6 +54,10 @@ test('批量失败窗口可以直接重试，成功后目录和单章窗口显�
   await expect(page.getByTestId('batch-estimate')).toBeVisible()
   await page.getByTestId('preview-step-range').click()
   await page.getByTestId('batch-run').click()
+  const notice = reader.getByTestId('reader-task-notice')
+  await expect(notice).toContainText(/批量.*第一章 开始.*窗口 1\/1.*失败/, { timeout: 20000 })
+  await expect(notice).not.toContainText('离线模拟窗口失败')
+  await reader.close()
   await expect(page.getByTestId('batch-error')).toContainText('失败', { timeout: 30000 })
   await expect(page.getByRole('link', { name: '查看任务队列' })).toHaveAttribute('href', '/tasks')
   await page.getByRole('link', { name: '查看任务队列' }).click()

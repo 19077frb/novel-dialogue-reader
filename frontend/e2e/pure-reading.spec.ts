@@ -1,3 +1,5 @@
+import { createFakeProfile } from './profiles'
+import { confirmChapterRoster } from './roster'
 import { expect, test, type Page, type APIRequestContext } from '@playwright/test'
 
 async function importStory(request: APIRequestContext, paragraphs = 100, secondParagraphs = 30) {
@@ -173,4 +175,59 @@ test('在追加长章的后续分页退出后恢复同一段落', async ({ page,
   await page.reload()
   await expect(page.locator('.ndr-chapter-heading')).toHaveText('第二章 归途')
   await expect.poll(async () => (await visiblePosition(page)).cp).toBe(before.cp)
+})
+
+test('另一页单章确认及并行窗口逐个提示，左边和顶部都避开正文', async ({ page, context, request }, info) => {
+  const { id, chapters } = await importStory(request, 300)
+  const preview = await context.newPage()
+  const name = '分窗提示离线模型'
+  await createFakeProfile(preview, name)
+  await preview.goto(`/books/${id}/preview?chapterId=${chapters[0].id}`)
+  await preview.getByTestId('preview-step-config').click()
+  await preview.getByTestId('preview-profile').selectOption({ label: `${name} · fake-model` })
+  await page.addInitScript(() => localStorage.setItem('ndr:reader-text-width:px:v1', '740'))
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/books/${id}/read`)
+  await page.getByTestId('reader-focus-enter').click()
+  const content = page.getByTestId('reader-content')
+  await content.evaluate(el => { el.scrollTop = 540 })
+  const position = await visiblePosition(page)
+  const notice = page.getByTestId('reader-task-notice')
+  await confirmChapterRoster(preview)
+  await expect(notice).toContainText(/第一章 河岸.*确认人物.*已完成/)
+  expect(await visiblePosition(page)).toEqual(position)
+  const bounds = (await notice.boundingBox())!
+  const text = (await page.getByTestId('document-renderer').first().boundingBox())!
+  expect(bounds.x + bounds.width).toBeLessThan(text.x)
+  expect(bounds.y).toBeGreaterThan(56)
+  await expect(notice).toHaveCSS('pointer-events', 'none')
+  await expect(notice).toHaveCSS('animation-name', 'none')
+  await page.screenshot({ path: info.outputPath('confirmation-dark.png') })
+  await page.mouse.move(bounds.x + 8, bounds.y + 8)
+  await page.mouse.wheel(0, 120)
+  await expect.poll(() => content.evaluate(el => el.scrollTop)).toBeGreaterThan(540)
+
+  await preview.getByTestId('preview-step-range').click()
+  await preview.getByTestId('windows-clear').click()
+  const choices = preview.getByTestId('window-picker').getByRole('checkbox')
+  for (const index of [0, 2]) await choices.nth(index).check()
+  await preview.getByTestId('preview-step-run').click()
+  await preview.getByRole('button', { name: '展开预算与并发' }).click()
+  await preview.getByTestId('preview-concurrency').fill('2')
+  await preview.getByRole('button', { name: '收起预算与并发' }).click()
+  await page.setViewportSize({ width: 320, height: 750 })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await preview.getByTestId('preview-process').click()
+  await expect(notice).toContainText(/单章.*第一章 河岸.*窗口 1\//)
+  await expect(notice).toContainText(/窗口 3\/.*已完成/, { timeout: 20000 })
+  const top = (await notice.boundingBox())!
+  expect(top.y + top.height).toBeLessThan((await content.boundingBox())!.y)
+  expect(top.x + top.width).toBeLessThan((await page.getByTestId('reader-focus-exit').boundingBox())!.x)
+  await page.screenshot({ path: info.outputPath('window-phone.png') })
+  await expect(notice).toHaveCount(0)
+  const { data } = await (await request.get(`/api/jobs/recent?book_id=${id}`)).json()
+  expect(data.filter((job: { kind: string }) => job.kind === 'INFERENCE')).toHaveLength(2)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('reader-focus-enter')).toBeVisible()
 })

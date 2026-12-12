@@ -9,6 +9,7 @@ import * as exportsApi from '../src/api/exports'
 import type { ExportArtifactOut, ExportPreviewOut } from '../src/api/types'
 import { ExportDialog } from '../src/components/ExportDialog'
 import { renderWithProviders } from './helpers'
+import { watchTaskSignals } from '../src/processing/taskActivity'
 import { updateGeneralSettings } from '../src/settings/preferences'
 
 vi.mock(import('../src/api/books'), async original => ({
@@ -84,7 +85,9 @@ describe('ExportDialog', () => {
     vi.mocked(exportsApi.previewExport).mockReset().mockResolvedValue(preview())
   })
 
-  it('在途导出自动刷新到完成，并提供下载，不误报校验失败', async () => {
+  it('在途导出自动刷新到完成，并提供下载，不误报校验失败', async ({ onTestFinished }) => {
+    const observe = vi.fn()
+    onTestFinished(watchTaskSignals(observe))
     const status = deferred<ExportArtifactOut>()
     vi.mocked(exportsApi.createExport).mockResolvedValue(artifact({
       state: 'RUNNING', filename: null, download_available: false, validation: {},
@@ -99,6 +102,7 @@ describe('ExportDialog', () => {
     await act(async () => status.resolve(artifact()))
     expect(await screen.findByTestId('export-download-link')).toBeInTheDocument()
     expect(screen.getByTestId('export-state')).toHaveTextContent('已完成')
+    expect(observe.mock.calls).toEqual([[expect.objectContaining({ kind: 'EXPORT', bookId: 'b1', state: 'completed' })]])
     expect(exportsApi.createExport).toHaveBeenCalledTimes(1)
   })
 

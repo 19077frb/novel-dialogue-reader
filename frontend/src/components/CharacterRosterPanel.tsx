@@ -20,6 +20,7 @@ import { getProcessingPreferences, rosterRepairOptions } from '../processing/pre
 import { readJournal, writeJournal, removeJournal } from '../processing/journal'
 import { outputRejected, TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 import { freshIdempotencyKey, fetchRecentJobs } from '../api/jobs'
+import { announceJob, announceSubmissionFailure } from '../processing/taskActivity'
 import type {
   JobDetailOut,
   InferenceOptions,
@@ -176,11 +177,13 @@ export function CharacterRosterPanel({
       return analyzeCharacterRoster(bookId, chapterId as string, input)
     },
     onSuccess: (detail) => {
+      announceJob(detail.id, chapterId)
       setRosterJobId(detail.id)
       setError(null)
       setMessage(null)
     },
     onError: (err: unknown) => {
+      announceSubmissionFailure('CHARACTER_ROSTER', chapterId, bookId)
       setError(err instanceof Error ? err.message : '人物分析任务创建失败')
       void recent.refetch()
     },

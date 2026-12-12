@@ -4,6 +4,7 @@
  * 预览会**冻结快照**（不调用模型）；生成按快照幂等执行；下载走受控端点。
  */
 import { apiData } from './client'
+import { trackOperation } from '../processing/taskActivity'
 import type {
   ExportArtifactOut,
   ExportFormat,
@@ -64,7 +65,7 @@ export function createExport(
   input: CreateExportInput,
   signal?: AbortSignal,
 ): Promise<ExportArtifactOut> {
-  return apiData<ExportArtifactOut>(`/api/books/${bookId}/exports`, {
+  return trackOperation({ kind: 'EXPORT', bookId }, () => apiData<ExportArtifactOut>(`/api/books/${bookId}/exports`, {
     method: 'POST',
     signal,
     body: {
@@ -73,7 +74,7 @@ export function createExport(
       style: stylePayload(input.style),
       idempotency_key: input.idempotencyKey,
     },
-  })
+  }), result => result.state)
 }
 
 export function fetchExportArtifact(

@@ -4,6 +4,7 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Bookmark, List, Download } from 'lucide-react'
 
 import { ReaderWorkspace } from '../components/ReaderWorkspace'
+import { ReaderTaskNotices } from '../components/ReaderTaskNotices'
 import { BookNavigation } from '../components/BookNavigation'
 import { ContinuousReaderChapter } from '../components/ContinuousReaderChapter'
 import { useReaderLayoutStore } from '../stores/readerLayoutStore'
@@ -493,6 +494,7 @@ export default function ReaderPage() {
         </aside>
       }>
         <div className="card ndr-reader-main">
+        {pureReading && <ReaderTaskNotices key={bookId} bookId={bookId} chapters={chapters.data ?? []} />}
         <section className="ndr-reader-content" data-testid="reader-content" ref={documentRef} onScroll={handleScroll}>
       {notice && (
         <p className="hint" data-testid="reader-notice">

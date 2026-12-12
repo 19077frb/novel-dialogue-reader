@@ -102,5 +102,50 @@
 .ndr-reader-focus-exit { position: fixed; top: 16px; right: 20px; z-index: 10; font-size: .75rem; padding: 6px 10px; min-height: 32px; color: var(--ndr-muted); background: var(--ndr-bg); opacity: .75; }
 .ndr-reader-focus-exit:is(:hover, :focus-visible) { opacity: 1; }
 
+/* Match the text frame's actual gutter. The top 56px stays free even at full width. */
+.ndr-reader-notice-slot {
+  position: fixed;
+  z-index: 9;
+  inset: 0 auto auto 0;
+  width: max(0px, calc((100vw - var(--ndr-reader-frame-width)) / 2));
+  height: 0;
+  container: reader-notice / inline-size;
+  pointer-events: none;
+  user-select: none;
+}
+.ndr-reader-task-notice {
+  position: absolute;
+  top: 5px;
+  left: 12px;
+  width: max-content;
+  min-width: min(148px, calc(100vw - 132px));
+  max-width: min(226px, calc(100vw - 132px));
+  max-height: 46px;
+  padding: 5px 9px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ndr-accent);
+  background: var(--ndr-card);
+  border: 1px solid var(--ndr-border);
+  border-radius: var(--ndr-radius-control);
+  box-shadow: var(--ndr-shadow);
+}
+.ndr-reader-task-notice[data-alert="true"] { color: var(--ndr-error); }
+.ndr-reader-task-notice span { display: block; color: var(--ndr-muted); overflow: hidden; text-overflow: ellipsis; }
+.ndr-reader-task-notice strong { display: flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.ndr-reader-task-notice svg { flex: none; }
+@container reader-notice (min-width: 210px) {
+  .ndr-reader-task-notice { top: 76px; max-width: min(216px, calc(100% - 24px)); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ndr-reader-task-notice { animation-name: ndr-reader-notice; animation-fill-mode: both; }
+  @keyframes ndr-reader-notice {
+    0%, 100% { opacity: 0; }
+    5%, 94% { opacity: 1; }
+  }
+}
+
 .ndr-continuous-chapter { margin-top: 40px; }
 .ndr-reader-end { padding: 24px 0; text-align: center; }

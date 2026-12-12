@@ -382,6 +382,8 @@ export default function PreviewPage() {
       const selected = plannedWindows.length ? plannedWindows : [{ window_id: 'range', ordinal: 1, estimated_tokens: 1 }]
       const work: SingleWorkflow = {
         bookId: bookId!, versionId: versionId!, chapterId: range.chapterId,
+        chapterTitle: selectedChapter?.title, chapterNumber: selectedChapter ? selectedChapter.ordinal + 1 : undefined,
+        windowCount: range.chapterId ? estimate?.window_count : undefined,
         startCp: range.startCp, endCp: resolvedEnd, mode, concurrency, running: true, error: null,
         clearManualStatus: mode === 'process' && selectedChapter?.processing_status_override != null,
         completeChapter: mode === 'process' && Boolean(range.chapterId) && (estimate?.windows ?? []).every(

@@ -230,7 +230,12 @@ for (const width of [1280, 390]) {
     await expect(page.getByTestId('automatic-processing')).toBeAttached()
     await expect(page.getByTestId('automatic-processing')).toBeHidden()
     expect(requests).toEqual([])
+    const notice = page.getByTestId('reader-task-notice')
+    await expect(notice).toHaveCount(0)
     release()
+    await expect(notice).toContainText(/自动.*第一章 河岸.*人物识别/)
+    await expect(notice).toContainText(/第一章 河岸.*确认人物.*已完成/)
+    await expect(notice).toContainText(/第一章 河岸.*窗口 1\/1/)
     await expect.poll(states, { timeout: 30000 }).toEqual([true, false, false])
     const content = page.getByTestId('reader-content')
     // A fast machine may have already appended chapter two. Scroll relative

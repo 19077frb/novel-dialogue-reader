@@ -5,9 +5,21 @@ export function readJournal<T>(key: string): T | null {
   try { return JSON.parse(raw) as T } catch { throw new Error('保存的任务记录无法读取，请勿重复启动模型任务。') }
 }
 
+type JournalListener = (key: string, value: unknown) => void
+const observers = new Set<JournalListener>()
+
+/** Observe local writes synchronously, including changes inside a single React render. */
+export function observeJournal(listener: JournalListener) {
+  observers.add(listener)
+  return () => { observers.delete(listener) }
+}
+
 export function writeJournal(key: string, value: unknown) {
   try { localStorage.setItem(`ndr:tasks:v1:${key}`, JSON.stringify(value)) }
   catch { throw new Error('无法保存任务队列，请检查浏览器存储空间后重试；未派发的新任务不会继续。') }
+  for (const observe of observers) {
+    try { observe(key, value) } catch { /* A passive reader cannot interrupt dispatch. */ }
+  }
 }
 
 export function removeJournal(key: string) { localStorage.removeItem(`ndr:tasks:v1:${key}`) }

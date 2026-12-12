@@ -88,6 +88,7 @@ uv run --project backend alembic -c backend/alembic.ini upgrade head
 | 对白归属 | `context/` 规划窗口和预算，`llm/` 定义协议和校验，`scenes/` 应用标注 | 人物输入、场景状态、`corrections/` 的更正、撤销和依赖失效 |
 | 任务执行 | `jobs/` 准入、派发、计量与重试，`recovery/` 恢复，`storage/` 持久化 | [模型请求版本](docs/CONTRACTS.md#模型请求版本与身份资料)、[重试与恢复](docs/CONTRACTS.md#重试协议与恢复)、缓存和幂等键 |
 | 页面与队列 | [批量表单](frontend/src/components/BatchProcessor.tsx) 提交计划，[进度订阅](frontend/src/processing/batchProgress.ts) 驱动页面，[队列](frontend/src/processing/workQueue.ts) 按书调度 | 页面切换和分块加载失败时仍可恢复、停止和核对回执 |
+| 阅读模式任务提示 | [只读订阅](frontend/src/processing/readerActivity.ts) 汇合[浏览器任务记录](frontend/src/processing/browserTaskActivity.ts)和[短操作通知](frontend/src/processing/taskActivity.ts)，[阅读提示](frontend/src/components/ReaderTaskNotices.tsx) 按任务显示 | 只看在途与新变化，保留原窗口编号。独立任务从活动列表消失后按 ID 核实结果。退出阅读模式清理订阅和只读请求，不能触发任务恢复或重试 |
 | 批量与自动处理 | [执行与恢复](frontend/src/processing/batchWorkflow.ts)、[浏览器记录](frontend/src/processing/batchJournal.ts)、[重试核对](frontend/src/processing/batchRequests.ts)、[用量与预留](frontend/src/processing/batchMeter.ts) | 入队和进度保存共用窗口字段清单。核对跨标签页互斥、取消后停止派发、重试只计新增用量 |
 
 **改人物输入时**，先看 [facts.py](backend/src/ndr/characters/facts.py) 和 [input_view.py](backend/src/ndr/characters/input_view.py)。

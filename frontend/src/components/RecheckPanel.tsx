@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react'
 
 import { fetchProfiles, profileKeys } from '../api/profiles'
 import { recheckQuote } from '../api/review'
+import { announceJob, announceSubmissionFailure } from '../processing/taskActivity'
 import type { JobDetailOut } from '../api/types'
 import { JobPanel } from './JobPanel'
 import { ThinkingSettings } from './ThinkingSettings'
@@ -19,10 +20,11 @@ import { TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 
 export interface RecheckPanelProps {
   quoteId: string
+  chapterId?: string | null
   onStarted?: (job: JobDetailOut) => void
 }
 
-export function RecheckPanel({ quoteId, onStarted }: RecheckPanelProps) {
+export function RecheckPanel({ quoteId, chapterId, onStarted }: RecheckPanelProps) {
   const profiles = useQuery({
     queryKey: profileKeys.profiles(),
     queryFn: ({ signal }) => fetchProfiles(signal),
@@ -69,10 +71,12 @@ export function RecheckPanel({ quoteId, onStarted }: RecheckPanelProps) {
         idempotencyKey: freshIdempotencyKey('recheck', JSON.stringify({ quoteId, effectiveProfileId, limit, options: inferenceOptions(preferences) })),
         runNow: true,
       })
+      announceJob(job.id, chapterId)
       setJobId(job.id)
       setCurrentJob(job)
       onStarted?.(job)
     } catch (err) {
+      announceSubmissionFailure('RECHECK', chapterId)
       setError(err instanceof Error ? err.message : '复核任务创建失败')
       void recent.refetch()
     } finally {
