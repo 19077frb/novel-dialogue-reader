@@ -258,6 +258,9 @@ export default function ModelSettingsPage() {
   const testDisabledReason = busyReason ?? (connectionTest.isPending ? '连接测试正在进行，请等待本次测试结束。' : undefined)
   const params = JSON.parse(form.paramsText)
   const thinkingDisabled = params.thinking?.type === 'disabled'
+  const offerFlashLimits = form.protocol === 'chat-completions-compatible'
+    && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(form.baseUrl.trim())
+    && form.model.trim() === 'deepseek-flash' && !thinkingDisabled && params.max_tokens === undefined
 
   return (
     <div className="ndr-page ndr-model-settings">
@@ -402,7 +405,7 @@ export default function ModelSettingsPage() {
                   <legend>生成参数</legend>
                   <div className="ndr-model-fields">
                     {([
-                      ['max_tokens', '输出上限（Max Tokens）', 1, undefined, 1, '限制每次模型调用的输出 Token 数；任务总额度在处理页设置。'],
+                      ['max_tokens', '输出上限（Max Tokens）', 1, undefined, 1, '单次请求的输出上限，思考也可能占用。分窗对白被截断时，重试可能提高上限。'],
                       ['temperature', '随机性（Temperature）', 0, 2, 0.1, '取值 0 至 2，数值越低，输出通常越稳定。Anthropic 开启思考时使用服务默认值。'],
                       ['top_p', '采样范围（Top P）', 0, 1, 0.05, '取值 0 至 1，用于控制候选内容的采样范围。'],
                       ['timeout_seconds', '请求超时（Timeout，秒）', 1, undefined, 1, '单次模型请求的等待时限，填写大于或等于 1 的整数秒。'],
@@ -414,6 +417,20 @@ export default function ModelSettingsPage() {
                       </label>
                     ))}
                   </div>
+                  {offerFlashLimits && (
+                    <div className="ndr-model-thinking-hint">
+                      <p className="hint">
+                        输出上限留空时，首轮对白请求只给 800 个 Token。DeepSeek Flash 可能在思考时就用完。
+                        可先填入以下参数，核对后再保存。提高上限可能增加费用和等待时间。
+                      </p>
+                      <button type="button" title={busyReason} onClick={() => {
+                        const limits = { ...params, max_tokens: 32000, timeout_seconds: params.timeout_seconds ?? 300 }
+                        setForm({ ...form, paramsText: JSON.stringify(limits, null, 2) })
+                      }}>
+                        填入输出上限 32,000{params.timeout_seconds == null && ' 和超时 300 秒'}
+                      </button>
+                    </div>
+                  )}
                 </fieldset>
 
                 <fieldset className="ndr-model-group">
