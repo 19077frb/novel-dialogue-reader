@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from fixtures.database import session_scope
 from ndr.context.budget import BudgetItemKind
 from ndr.jobs.scheduler import _cache_key_for, _output_token_reserve
 from ndr.scenes.runner import _messages_for, _restore_output_references
@@ -16,7 +17,6 @@ from ndr.storage.cache import (
     ResultCacheStore,
     compute_cache_key,
 )
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import ResultCache
 from ndr.storage.transactions import transaction
 
@@ -185,9 +185,7 @@ def test_window_short_refs_are_restored_to_stable_ids() -> None:
     }
     assert restored["needs_context"] == ["quote-stable-id"]
 def test_result_cache_store_round_trip_and_no_overwrite(migrated_settings) -> None:  # noqa: ANN001
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             store = ResultCacheStore(session)
             key = compute_cache_key(_parts())
@@ -204,5 +202,3 @@ def test_result_cache_store_round_trip_and_no_overwrite(migrated_settings) -> No
         with transaction(factory) as session:
             rows = list(session.execute(select(ResultCache)).scalars())
             assert len(rows) == 1
-    finally:
-        engine.dispose()

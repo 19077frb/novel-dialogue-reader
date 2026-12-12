@@ -5,12 +5,9 @@ import zipfile
 import pytest
 from sqlalchemy import select
 
-from fixtures.corrections import (
-    create_fake_profile,
-    import_sample,
-    run_deterministic_job,
-    session_scope,
-)
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.corrections import run_deterministic_job
+from fixtures.database import session_scope
 from ndr.characters.facts import (
     CharacterIdentityFact,
     IdentityLink,

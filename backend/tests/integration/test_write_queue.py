@@ -8,6 +8,7 @@ from sqlalchemy import Integer, String, insert, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from fixtures.expressions import StageAdapter, prepare
 from ndr.jobs.local_finalization import settlement_progress
 from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.transactions import local_write_session, sqlite_lock_error, transaction
@@ -193,7 +194,6 @@ def test_after_commit_session_can_reenter_without_duplicate_release(factory):
 
 @pytest.mark.parametrize("kind", ["dialogue", "roster"])
 def test_real_job_releases_turn_during_fake_provider_call(fake_provider_client, kind):
-    from tests.integration.test_expression_pipeline import StageAdapter, prepare
     from tests.integration.test_sourced_roster_jobs import prepare as prepare_roster
     from tests.integration.test_sourced_roster_jobs import response
 

@@ -11,10 +11,10 @@ import json
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import CredentialMode, JobKind, JobState
 from ndr.llm.credentials import CredentialService
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import Job
 from ndr.storage.transactions import transaction
 
@@ -228,20 +228,15 @@ def test_delete_is_refused_when_referenced_by_job(
 ) -> None:
     created = _create(migrated_client)
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            session.add(
-                Job(
-                    kind=JobKind.INFERENCE,
-                    state=JobState.COMPLETED,
-                    range_json="{}",
-                    profile_snapshot_json=json.dumps({"profile_id": created["id"]}),
-                )
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        session.add(
+            Job(
+                kind=JobKind.INFERENCE,
+                state=JobState.COMPLETED,
+                range_json="{}",
+                profile_snapshot_json=json.dumps({"profile_id": created["id"]}),
             )
-    finally:
-        engine.dispose()
+        )
 
     response = migrated_client.delete(f"/api/model-profiles/{created['id']}")
     assert response.status_code == 409
@@ -257,13 +252,8 @@ def test_creating_profiles_does_not_start_any_job(
 
     _create(migrated_client, api_key=SECRET)
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            assert session.execute(select(func.count(Job.id))).scalar_one() == 0
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        assert session.execute(select(func.count(Job.id))).scalar_one() == 0
 
 
 def test_protocols_endpoint_declares_capabilities(migrated_client: TestClient) -> None:

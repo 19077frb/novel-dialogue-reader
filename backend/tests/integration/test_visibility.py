@@ -16,11 +16,10 @@ import json
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import session_scope
+from fixtures.database import session_scope
 from fixtures.epub_factory import Document, EpubSpec, build_epub, ruby_and_image_spec
 from ndr.config import Settings
 from ndr.domain.enums import IdentityOperation, JobState
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     Annotation,
     AnnotationHistory,
@@ -81,17 +80,12 @@ def _locate(client: TestClient, book_id: str, start_cp: int, end_cp: int) -> dic
 
 
 def _rows(settings: Settings) -> dict[str, int]:
-    engine = create_db_engine(settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            return {
-                "annotations": len(list(session.execute(select(Annotation)).scalars())),
-                "history": len(list(session.execute(select(AnnotationHistory)).scalars())),
-                "revisions": len(list(session.execute(select(IdentityRevision)).scalars())),
-            }
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, transaction(factory) as session:
+        return {
+            "annotations": len(list(session.execute(select(Annotation)).scalars())),
+            "history": len(list(session.execute(select(AnnotationHistory)).scalars())),
+            "revisions": len(list(session.execute(select(IdentityRevision)).scalars())),
+        }
 
 def test_f11_repeated_quotes_and_codepoint_mapping(migrated_client: TestClient) -> None:
     """重复对白 ID 不同；emoji/扩展汉字按码点（不是 UTF-16 单元）定位。"""
@@ -206,7 +200,8 @@ def test_f17_horizon_does_not_reveal_later_identity_merge(
 ) -> None:
     """文末才揭示的合并，在初读 horizon 之前不能同色，也不能进图例。"""
 
-    from fixtures.corrections import create_fake_profile, run_deterministic_job
+    from fixtures.api import create_fake_profile
+    from fixtures.corrections import run_deterministic_job
 
     data = _import_txt(fake_provider_client, MERGE_SAMPLE, name="merge.txt")
     book_id = data["book_id"]
@@ -343,7 +338,7 @@ def test_f17_engine_merge_visible_only_after_evidence(
 ) -> None:
     """（端到端离线）：模型先判成两个声音、后用末尾证据合并，初读不提前同色。"""
 
-    from fixtures.corrections import create_fake_profile
+    from fixtures.api import create_fake_profile
     from ndr.llm.adapters.fake import FakeProviderAdapter
 
     data = _import_txt(fake_provider_client, TWO_CHAPTER_SAMPLE, name="two-chapter.txt")
@@ -362,19 +357,14 @@ def test_f17_engine_merge_visible_only_after_evidence(
     ).json()["data"]
 
     from ndr.jobs.scheduler import run_job
-    from ndr.storage.engine import create_db_engine, create_session_factory
 
-    engine = create_db_engine(migrated_settings)
-    factory = create_session_factory(engine)
-    try:
+    with session_scope(migrated_settings) as factory:
         outcome = run_job(
             factory,
             migrated_settings,
             job_id=job["id"],
             adapter_factory=lambda *_: FakeProviderAdapter(script_mode="split_then_merge"),
         )
-    finally:
-        engine.dispose()
     assert outcome.state is JobState.COMPLETED, outcome.as_dict()
 
     # 两个声音都在第一章出现，合并证据在第二章末尾

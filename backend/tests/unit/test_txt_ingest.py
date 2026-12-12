@@ -4,20 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from fixtures.texts import UNICODE_BOOK as SAMPLE
 from ndr.domain.enums import ContentNodeType
 from ndr.ingest.encoding import DecodeFailure, detect_encoding, plausibility
 from ndr.ingest.txt import parse_txt
-
-SAMPLE = (
-    "第一章 雨夜\n"
-    "「雨停了。」少女合上伞。\n"
-    "少年没有回答。\n"
-    "\n"
-    "「……谢谢。」她低声说。\n"
-    "第二章 转折\n"
-    "𠮷野家的猫🐈跳上窗台。\n"
-    "「雨停了。」少女合上伞。\n"
-)
 
 
 def _canonical_lines(text: str) -> list[str]:

@@ -1,18 +1,14 @@
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from fixtures.api import import_sample
 from ndr.storage.models import Bookmark
 
 
 def fixture(
     client: TestClient, text: str = "第一章\n「😀你好。」\n第二章\n正文\n"
 ) -> tuple[dict, dict]:
-    data = client.post(
-        "/api/books/import",
-        files={
-            "file": ("book.txt", text.encode(), "text/plain"),
-        },
-    ).json()["data"]
+    data = import_sample(client, text, filename="book.txt")
     chapter = client.get(f"/api/books/{data['book_id']}/chapters").json()["data"][0]
     return data, chapter
 

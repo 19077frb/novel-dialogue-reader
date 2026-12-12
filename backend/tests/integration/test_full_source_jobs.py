@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import select
 
+from fixtures.jobs import run_with_adapter
 from ndr.context.budget import CHAPTER_POLICY
 from ndr.context.service import load_window_inputs, plan_range
 from ndr.domain.enums import AnnotationStatus, JobState, ReadingMode, ReviewReason
@@ -136,12 +137,7 @@ def test_actual_auxiliary_isolation_preserves_main_or_holds_shared_identity(
         },
     )
     adapter = AuxiliaryAdapter(dependent=dependent)
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, client.get(f"/api/jobs/{job['id']}").json()["data"][
         "last_error"
     ]
@@ -149,12 +145,7 @@ def test_actual_auxiliary_isolation_preserves_main_or_holds_shared_identity(
     detail = client.get(f"/api/jobs/{job['id']}").json()["data"]
     assert "已隔离" in json.dumps(detail, ensure_ascii=False)
     assert detail["usage"]["total_tokens"] == 11
-    restored = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    restored = run_with_adapter(client, job["id"], adapter)
     assert restored.calls == 0 and len(adapter.calls) == 1
 
 
@@ -171,12 +162,7 @@ def test_final_recovery_never_accepts_bad_main_or_undeclared_auxiliary_fields(
         scope["auxiliary_protocol"] = version
     job = create(client, data, profile, scope=scope)
     adapter = AuxiliaryAdapter(bad_main=bad_main)
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and len(adapter.calls) == 1
     with client.app.state.session_factory() as session:
         annotations = list(session.scalars(select(Annotation).join(Quote).order_by(Quote.start_cp)))
@@ -195,12 +181,7 @@ def test_actual_job_request_sends_whole_chapter_not_next_chapter(migrated_client
     end = inputs.source_ranges[0][1]
     job = create(client, data, profile, scope={"start_cp": 0, "end_cp": end})
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and result.calls == 1, (
         result.errors,
         client.get(f"/api/jobs/{job['id']}").json()["data"]["last_error"],
@@ -210,15 +191,7 @@ def test_actual_job_request_sends_whole_chapter_not_next_chapter(migrated_client
     assert "未来秘密" not in json.dumps(sent, ensure_ascii=False)
     assert len(sent["targets"]) == 2
     assert max(fragment["end_cp"] for fragment in sent["context"]) == end
-    assert (
-        run_job(
-            client.app.state.session_factory,
-            client.app.state.settings,
-            job_id=job["id"],
-            adapter_factory=lambda *_: adapter,
-        ).calls
-        == 0
-    )
+    assert run_with_adapter(client, job["id"], adapter).calls == 0
 
 
 def test_estimation_respects_the_explicit_policy_and_execution_window_ids(migrated_client):
@@ -252,12 +225,7 @@ def test_selected_window_does_not_add_targets_from_other_chapters(migrated_clien
     assert len(plan.windows) == 2
     job = create(client, data, profile, selected=[plan.windows[1].window_id])
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and result.calls == 1
     sent = json.loads(adapter.calls[0]["payload"]["messages"][1]["content"])
     assert len(sent["targets"]) == 1
@@ -273,12 +241,7 @@ def test_partial_range_never_expands_back_to_whole_book_or_chapter(migrated_clie
     first = inputs.quotes[0]
     job = create(client, data, profile, scope={"start_cp": first.start_cp, "end_cp": first.end_cp})
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED and result.calls == 1
     sent = json.loads(adapter.calls[0]["payload"]["messages"][1]["content"])
     assert (
@@ -297,12 +260,7 @@ def test_complete_review_never_expands_a_selected_partial_range(migrated_client,
         scope["review_protocol"] = "expression-evidence-review-1"
     job = create(client, data, profile, scope=scope, rounds=1)
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 2
     for call in adapter.calls:
@@ -318,12 +276,8 @@ def test_oversized_unit_fails_zero_calls_instead_of_leaving_running(migrated_cli
     data, profile, _ = prepare(client)
     job = create(client, data, profile)
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        policy=replace(CHAPTER_POLICY, context_tokens=5),
-        adapter_factory=lambda *_: adapter,
+    result = run_with_adapter(
+        client, job["id"], adapter, policy=replace(CHAPTER_POLICY, context_tokens=5)
     )
     assert result.state is JobState.FAILED and result.calls == 0 and not adapter.calls
     with client.app.state.session_factory() as session:
@@ -337,12 +291,7 @@ def test_initial_target_beyond_horizon_is_refused_before_call(migrated_client):
     data, profile, inputs = prepare(client)
     job = create(client, data, profile, horizon=inputs.quotes[0].end_cp)
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.FAILED and not adapter.calls
     assert "invalid_full_context" in result.errors
 
@@ -380,12 +329,7 @@ def test_reread_keeps_same_source_but_may_ignore_initial_horizon(migrated_client
     end = inputs.source_ranges[0][1]
     job = create(client, data, profile, scope={"end_cp": end}, horizon=0, mode="reread")
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED
     sent = json.loads(adapter.calls[0]["payload"]["messages"][1]["content"])
     with client.app.state.session_factory() as session:
@@ -485,12 +429,7 @@ def test_actual_local_feedback_uses_frozen_scope_and_one_feedback_stage(
             return raw
 
     adapter = EmptyFeedbackAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert len(adapter.calls) == 3
     assert sum(c["payload"].get("review_stage") == "identity_feedback:1" for c in adapter.calls) == 1
@@ -533,12 +472,7 @@ def test_actual_local_recheck_runs_selected_strategy_and_full_window_review(
     assert response.status_code == 202, response.text
     job = response.json()["data"]
     adapter = WholeAdapter()
-    result = run_job(
-        client.app.state.session_factory,
-        client.app.state.settings,
-        job_id=job["id"],
-        adapter_factory=lambda *_: adapter,
-    )
+    result = run_with_adapter(client, job["id"], adapter)
     assert result.state is JobState.COMPLETED, result.errors
     assert result.calls + result.recheck_calls == 2 and len(adapter.calls) == 2
     for call in adapter.calls:

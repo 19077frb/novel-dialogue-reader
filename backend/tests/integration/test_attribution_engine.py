@@ -13,7 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import import_sample
+from fixtures.api import import_sample
+from fixtures.database import session_scope
+from fixtures.texts import RAIN_CHAPTER as SAMPLE
 from ndr.config import Settings
 from ndr.context.service import load_window_inputs, plan_range
 from ndr.context.window_builder import WindowInputs, plan_windows
@@ -39,7 +41,6 @@ from ndr.llm.validation import RetryPolicy
 from ndr.scenes.engine import apply_window
 from ndr.scenes.runner import _reference_aliases, run_window
 from ndr.scenes.state import ConfirmedCharacter, SceneState
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     Annotation,
     AnnotationHistory,
@@ -55,17 +56,6 @@ from ndr.storage.models import (
     SpeakerGroup,
 )
 from ndr.storage.transactions import transaction
-
-SAMPLE = (
-    "第一章 雨夜\n"
-    "「雨停了。」少女合上伞。\n"
-    "少年没有回答，只是把外套递了过去。\n"
-    "「……谢谢。」她低声说。\n"
-    "「不用谢。」\n"
-    "远处传来钟声，两人都没有再开口。\n"
-    "「明天也来这里吧。」少年忽然说。\n"
-    "「嗯。」少女点了点头。\n"
-)
 
 
 def _expression_task(window):
@@ -508,16 +498,11 @@ def _speech(
 
 
 def _with_session(settings: Settings, body):  # noqa: ANN001, ANN202
-    engine = create_db_engine(settings)
-    factory = create_session_factory(engine)
-    try:
-        with transaction(factory) as session:
-            version = session.execute(select(BookVersion)).scalars().first()
-            assert version is not None
-            inputs = load_window_inputs(session, settings, version)
-            return body(session, inputs, version)
-    finally:
-        engine.dispose()
+    with session_scope(settings) as factory, transaction(factory) as session:
+        version = session.execute(select(BookVersion)).scalars().first()
+        assert version is not None
+        inputs = load_window_inputs(session, settings, version)
+        return body(session, inputs, version)
 
 
 def _run(session, *, script: list, window, state: SceneState, inputs, **kwargs):  # noqa: ANN001, ANN202

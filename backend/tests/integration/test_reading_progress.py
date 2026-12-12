@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from fixtures.corrections import import_sample
+from fixtures.api import import_sample
 
 SAMPLE = (
     "第一章 雨夜\n"
@@ -58,10 +58,7 @@ def test_stale_expected_version_returns_409(migrated_client: TestClient) -> None
 
 def test_progress_rejects_foreign_version_and_out_of_range(migrated_client: TestClient) -> None:
     first = import_sample(migrated_client, SAMPLE)
-    second = migrated_client.post(
-        "/api/books/import",
-        files={"file": ("other.txt", SAMPLE.replace("雨停了", "风停了").encode("utf-8"), "text/plain")},
-    ).json()["data"]
+    second = import_sample(migrated_client, SAMPLE.replace("雨停了", "风停了"), filename="other.txt")
 
     foreign = migrated_client.put(
         f"/api/books/{first['book_id']}/reading-progress",

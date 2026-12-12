@@ -10,7 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import create_fake_profile, import_sample
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.database import session_scope
+from fixtures.texts import RAIN_CHAPTER as SAMPLE
 from ndr.config import Settings
 from ndr.domain.enums import (
     AnnotationSource,
@@ -24,7 +26,6 @@ from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.llm.errors import ProviderError, ProviderErrorKind
 from ndr.scenes.state import ConfirmedCharacter, SceneState, SpeakerSlot
 from ndr.storage.cache import fingerprint
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import (
     Annotation,
     BookCharacter,
@@ -37,17 +38,6 @@ from ndr.storage.models import (
     SpeakerGroup,
 )
 from ndr.storage.transactions import transaction
-
-SAMPLE = (
-    "第一章 雨夜\n"
-    "「雨停了。」少女合上伞。\n"
-    "少年没有回答，只是把外套递了过去。\n"
-    "「……谢谢。」她低声说。\n"
-    "「不用谢。」\n"
-    "远处传来钟声，两人都没有再开口。\n"
-    "「明天也来这里吧。」少年忽然说。\n"
-    "「嗯。」少女点了点头。\n"
-)
 
 
 def _import(client: TestClient) -> dict:
@@ -74,23 +64,14 @@ def _create_job(client: TestClient, book_id: str, profile_id: str, *, key: str, 
     return response.json()["data"]
 
 
-def _factory(settings: Settings):  # noqa: ANN202
-    engine = create_db_engine(settings)
-    return engine, create_session_factory(engine)
-
-
 def _run_with_fake(settings: Settings, job_id: str, adapter: FakeProviderAdapter):
-    engine, factory = _factory(settings)
-    try:
-        outcome = run_job(
+    with session_scope(settings) as factory:
+        return run_job(
             factory,
             settings,
             job_id=job_id,
             adapter_factory=lambda job, snapshot: adapter,
         )
-        return outcome
-    finally:
-        engine.dispose()
 
 
 class ShortJobAdapter(FakeProviderAdapter):
@@ -135,12 +116,8 @@ def test_short_protocol_rejects_unknown_version_before_creating_job(
         "idempotency_key": "invalid-short", "run_now": False,
     })
     assert response.status_code == 422, response.text
-    engine, factory = _factory(migrated_settings)
-    try:
-        with factory() as session:
-            assert not list(session.scalars(select(Job).where(Job.idempotency_key == "invalid-short")))
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, factory() as session:
+        assert not list(session.scalars(select(Job).where(Job.idempotency_key == "invalid-short")))
 
 
 @pytest.mark.parametrize("add_next_chapter_person", [False, True])
@@ -159,8 +136,7 @@ def test_short_chapter_job_uses_confirmed_roster_without_eager_scene_slots(
         "pov_temp_ref": "manual", "expected_version": revision})
     assert response.status_code == 200, response.text
     people_ids = {c["character_id"] for c in response.json()["data"]["candidates"]}
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with factory() as session:
             cutoff = session.scalar(select(Quote).order_by(Quote.start_cp)).end_cp
         job = _create_job(client, data["book_id"], profile, key="short-confirmed-chapter",
@@ -188,8 +164,6 @@ def test_short_chapter_job_uses_confirmed_roster_without_eager_scene_slots(
             if add_next_chapter_person:
                 assert session.scalar(select(BookCharacter).where(
                     BookCharacter.canonical_name == "后章新增人物"))
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("change", ["rename", "delete", "locked_review"])
@@ -198,8 +172,7 @@ def test_short_jobs_bind_sent_identities_and_review_without_old_answers(
 ):
     data = _import(fake_provider_client)
     profile = _fake_profile(fake_provider_client)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             version = session.scalar(select(BookVersion))
             cutoff = session.scalar(select(Quote).order_by(Quote.start_cp)).end_cp
@@ -255,8 +228,6 @@ def test_short_jobs_bind_sent_identities_and_review_without_old_answers(
             else:
                 assert annotations[0].kind is QuoteKind.THOUGHT
                 assert annotations[0].source is AnnotationSource.USER
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("kind", ["speech", "thought", "quotation"])
@@ -266,8 +237,7 @@ def test_real_jobs_short_protocol_keeps_stable_owner_visibility_and_replay(
 ):
     data = _import(fake_provider_client)
     profile = _fake_profile(fake_provider_client)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             version = session.scalar(select(BookVersion))
             quote = session.scalar(select(Quote).order_by(Quote.start_cp))
@@ -312,8 +282,6 @@ def test_real_jobs_short_protocol_keeps_stable_owner_visibility_and_replay(
         assert len(adapter.calls) == 1
         with factory() as session:
             assert all(a.status is AnnotationStatus.PROVISIONAL for a in session.scalars(select(Annotation)))
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("known_usage", [True, False])
@@ -323,8 +291,7 @@ def test_short_jobs_format_retry_is_metered_and_unknown_usage_stops(
     migrated_settings.retain_completed_call_details = True
     data = _import(fake_provider_client)
     profile = _fake_profile(fake_provider_client)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             cutoff = session.scalar(select(Quote).order_by(Quote.start_cp)).end_cp
         job = _create_job(fake_provider_client, data["book_id"], profile, key="short-bad",
@@ -357,8 +324,6 @@ def test_short_jobs_format_retry_is_metered_and_unknown_usage_stops(
                 assert not people[0].user_confirmed
             else:
                 assert not list(session.scalars(select(Annotation)))
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("mode,legacy", [("initial", False), ("reread", False), ("initial", True)])
@@ -367,8 +332,7 @@ def test_actual_job_request_projects_restored_identity_and_future_changes_do_not
 ):
     data = _import(fake_provider_client)
     profile = _fake_profile(fake_provider_client)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             version = session.scalar(select(BookVersion))
             cutoff = session.scalar(select(Quote).order_by(Quote.start_cp)).end_cp
@@ -438,8 +402,6 @@ def test_actual_job_request_projects_restored_identity_and_future_changes_do_not
                             visible_horizon_cp=cutoff)
         assert again["id"] == job["id"]
         assert ("identity_input_version" in again["range"]) is not legacy
-    finally:
-        engine.dispose()
 
 
 def test_full_window_review_filters_current_group_names_and_keeps_manual_answer(
@@ -447,8 +409,7 @@ def test_full_window_review_filters_current_group_names_and_keeps_manual_answer(
 ):
     data = _import(fake_provider_client)
     profile = _fake_profile(fake_provider_client)
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             version = session.scalar(select(BookVersion))
             quote = session.scalar(select(Quote).order_by(Quote.start_cp))
@@ -493,8 +454,6 @@ def test_full_window_review_filters_current_group_names_and_keeps_manual_answer(
             answer = session.scalar(select(Annotation).where(Annotation.quote_id == quote_id))
             assert answer.user_locked and answer.status is AnnotationStatus.USER_CONFIRMED
             assert answer.speaker_id == group_id
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.parametrize("during_call", [False, True])
@@ -504,8 +463,7 @@ def test_invalid_identity_input_stops_actual_job_without_unsafe_retry_or_partial
     data = _import(fake_provider_client)
     job = _create_job(fake_provider_client, data["book_id"], _fake_profile(fake_provider_client),
                       key="bad-identity-input")
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             person = BookCharacter(book_version_id=data["book_version_id"], canonical_name="未来姓名",
                                    source="MODEL", identity_facts_json=(
@@ -537,8 +495,6 @@ def test_invalid_identity_input_stops_actual_job_without_unsafe_retry_or_partial
                 assert json.loads(runs[0].usage_json)["total_tokens"] == 37
             else:
                 assert not runs
-    finally:
-        engine.dispose()
 
 
 def test_preview_then_process_reuses_cache_and_idempotency(
@@ -609,15 +565,11 @@ def test_failed_model_output_error_keeps_raw_snippet(
     assert window["processed_target_count"] == 0
     assert "原始输出片段" in window["last_error"]
 
-    engine, factory = _factory(migrated_settings)
-    try:
-        with transaction(factory) as session:
-            stored = session.get(Job, job["id"])
-            assert stored is not None and stored.last_error is not None
-            assert "原始输出片段" in stored.last_error
-            assert "finish_reason" in stored.last_error
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        stored = session.get(Job, job["id"])
+        assert stored is not None and stored.last_error is not None
+        assert "原始输出片段" in stored.last_error
+        assert "finish_reason" in stored.last_error
 
 
 def test_truncated_output_retry_raises_max_tokens(
@@ -706,24 +658,20 @@ def test_configured_validation_retry_limit_counts_every_attempt(
     assert len(adapter.calls) == expected_calls
     assert all("上一次输出无效" in call["payload"]["messages"][-1]["content"]
                for call in adapter.calls[1:])
-    engine, factory = _factory(migrated_settings)
-    try:
-        with factory() as session:
-            runs = list(session.execute(select(InferenceRun).where(
-                InferenceRun.job_id == job["id"]).order_by(InferenceRun.created_at)).scalars())
-            assert len(runs) == expected_calls
-            assert all(run.state in {InferenceRunState.FAILED, InferenceRunState.SUCCEEDED} for run in runs)
-            for run, call in zip(runs, adapter.calls, strict=True):
-                snapshot = json.loads(run.profile_snapshot_json)
-                assert run.request_fingerprint == fingerprint({
-                    "version": "production-request-1", "request": call["payload"],
-                    "model_configuration": {key: snapshot.get(key) for key in
-                        ("protocol", "base_url", "model", "params", "inference_options")},
-                })
-            if expected_calls > 1:
-                assert runs[0].request_fingerprint != runs[1].request_fingerprint
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, factory() as session:
+        runs = list(session.execute(select(InferenceRun).where(
+            InferenceRun.job_id == job["id"]).order_by(InferenceRun.created_at)).scalars())
+        assert len(runs) == expected_calls
+        assert all(run.state in {InferenceRunState.FAILED, InferenceRunState.SUCCEEDED} for run in runs)
+        for run, call in zip(runs, adapter.calls, strict=True):
+            snapshot = json.loads(run.profile_snapshot_json)
+            assert run.request_fingerprint == fingerprint({
+                "version": "production-request-1", "request": call["payload"],
+                "model_configuration": {key: snapshot.get(key) for key in
+                    ("protocol", "base_url", "model", "params", "inference_options")},
+            })
+        if expected_calls > 1:
+            assert runs[0].request_fingerprint != runs[1].request_fingerprint
 
 
 def test_transport_retries_freeze_the_actual_request_and_keep_its_fingerprint(
@@ -748,21 +696,17 @@ def test_transport_retries_freeze_the_actual_request_and_keep_its_fingerprint(
     outcome = _run_with_fake(migrated_settings, job["id"], adapter)
     assert outcome.state is JobState.COMPLETED
     assert len(captured) == 2 and captured[0] == captured[1]
-    engine, factory = _factory(migrated_settings)
-    try:
-        with factory() as session:
-            runs = list(session.scalars(select(InferenceRun).where(
-                InferenceRun.job_id == job["id"]).order_by(InferenceRun.created_at)))
-            assert [run.state for run in runs] == [InferenceRunState.FAILED, InferenceRunState.SUCCEEDED]
-            assert runs[0].request_fingerprint == runs[1].request_fingerprint
-            snapshot = json.loads(runs[0].profile_snapshot_json)
-            assert runs[0].request_fingerprint == fingerprint({
-                "version": "production-request-1", "request": captured[0],
-                "model_configuration": {key: snapshot.get(key) for key in
-                    ("protocol", "base_url", "model", "params", "inference_options")},
-            })
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, factory() as session:
+        runs = list(session.scalars(select(InferenceRun).where(
+            InferenceRun.job_id == job["id"]).order_by(InferenceRun.created_at)))
+        assert [run.state for run in runs] == [InferenceRunState.FAILED, InferenceRunState.SUCCEEDED]
+        assert runs[0].request_fingerprint == runs[1].request_fingerprint
+        snapshot = json.loads(runs[0].profile_snapshot_json)
+        assert runs[0].request_fingerprint == fingerprint({
+            "version": "production-request-1", "request": captured[0],
+            "model_configuration": {key: snapshot.get(key) for key in
+                ("protocol", "base_url", "model", "params", "inference_options")},
+        })
 
 
 def test_retry_respects_remaining_budget(fake_provider_client: TestClient, migrated_settings: Settings) -> None:
@@ -785,21 +729,17 @@ def test_retry_count_does_not_retry_unknown_timeout(fake_provider_client: TestCl
     assert _run_with_fake(migrated_settings, job["id"], adapter).state is JobState.NEEDS_RECONCILIATION
     assert len(adapter.calls) == 1
 
-    engine, factory = _factory(migrated_settings)
-    try:
-        with transaction(factory) as session:
-            runs = list(
-                session.execute(
-                    select(InferenceRun)
-                    .where(InferenceRun.job_id == job["id"])
-                    .order_by(InferenceRun.created_at)
-                ).scalars()
-            )
-            assert [run.state for run in runs] == [
-                InferenceRunState.UNKNOWN_OUTCOME,
-            ]
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        runs = list(
+            session.execute(
+                select(InferenceRun)
+                .where(InferenceRun.job_id == job["id"])
+                .order_by(InferenceRun.created_at)
+            ).scalars()
+        )
+        assert [run.state for run in runs] == [
+            InferenceRunState.UNKNOWN_OUTCOME,
+        ]
 
 
 def test_equivalent_active_jobs_with_fresh_keys_are_coalesced(
@@ -878,13 +818,9 @@ def test_usage_is_recorded_and_unknown_is_not_zeroed(
     unknown_job = _create_job(fake_provider_client, book_id, profile_id, key="k-unknown")
     _run_with_fake(migrated_settings, unknown_job["id"], FakeProviderAdapter())
 
-    engine, factory = _factory(migrated_settings)
-    try:
-        with transaction(factory) as session:
-            runs = list(session.execute(select(InferenceRun)).scalars())
-            assert runs and all(run.usage_json is None for run in runs)  # 未知 → NULL
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        runs = list(session.execute(select(InferenceRun)).scalars())
+        assert runs and all(run.usage_json is None for run in runs)  # 未知 → NULL
 
     usage = fake_provider_client.get(f"/api/books/{book_id}/usage").json()["data"]
     assert usage["runs"] >= 1
@@ -903,16 +839,12 @@ def test_usage_is_recorded_and_unknown_is_not_zeroed(
     assert detail["usage"]["total_tokens"] == 40
     assert detail["usage"]["input_tokens"] == 30
     assert detail["usage"]["output_tokens"] == 10
-    engine, factory = _factory(migrated_settings)
-    try:
-        with transaction(factory) as session:
-            run = session.execute(
-                select(InferenceRun).where(InferenceRun.job_id == known_job["id"])
-            ).scalars().first()
-            assert run is not None
-            assert json.loads(run.usage_json)["total_tokens"] == 40
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        run = session.execute(
+            select(InferenceRun).where(InferenceRun.job_id == known_job["id"])
+        ).scalars().first()
+        assert run is not None
+        assert json.loads(run.usage_json)["total_tokens"] == 40
 
     usage2 = fake_provider_client.get(f"/api/books/{book_id}/usage").json()["data"]
     assert usage2["total_tokens"] >= 40
@@ -967,8 +899,7 @@ def test_unknown_outcome_is_not_resent_automatically(
     job = _create_job(fake_provider_client, data["book_id"], profile_id, key="k-crash")
 
     # 模拟“已发出请求但没来得及保存结果”：直接落一条 DISPATCHED 的旧尝试
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             stored = session.get(Job, job["id"])
             assert stored is not None
@@ -999,8 +930,6 @@ def test_unknown_outcome_is_not_resent_automatically(
             assert refreshed.state is JobState.NEEDS_RECONCILIATION
             run = session.execute(select(InferenceRun)).scalars().first()
             assert run is not None and run.state is InferenceRunState.UNKNOWN_OUTCOME
-    finally:
-        engine.dispose()
 
     adapter = FakeProviderAdapter()
     outcome = _run_with_fake(migrated_settings, job["id"], adapter)
@@ -1024,16 +953,13 @@ def test_pause_marks_paused_between_windows(
     profile_id = _fake_profile(fake_provider_client)
     job = _create_job(fake_provider_client, data["book_id"], profile_id, key="k-pause")
 
-    engine, factory = _factory(migrated_settings)
-    try:
+    with session_scope(migrated_settings) as factory:
         with transaction(factory) as session:
             stored = session.get(Job, job["id"])
             assert stored is not None
             stored.state = JobState.PAUSING
         adapter = FakeProviderAdapter()
         outcome = run_job(factory, settings=migrated_settings, job_id=job["id"], adapter_factory=lambda *_: adapter)
-    finally:
-        engine.dispose()
 
     assert outcome.state is JobState.PAUSED
     assert adapter.calls == []

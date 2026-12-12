@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from integration.test_expression_pipeline import StageAdapter, prepare
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.characters.prompt_catalog import IDENTITY_PROMPT_VERSION
 from ndr.domain.enums import JobState
 from ndr.jobs import scheduler
@@ -32,8 +33,7 @@ def test_new_job_and_independent_review_share_compact_transport(fake_provider_cl
             return await super().generate_labels(payload)
 
     adapter = Observing(["林舟"])
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                 adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert len(adapter.calls) == 2
 
@@ -65,15 +65,13 @@ def test_preexisting_job_recovery_keeps_exact_old_request(fake_provider_client, 
     def fail(*args, **kwargs):
         raise RuntimeError("local finalization")
     monkeypatch.setattr(scheduler, "_apply_payload", fail)
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                 adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter)
     assert outcome.state is JobState.FAILED
     assert len(adapter.calls) == 2
     monkeypatch.setattr(scheduler, "_apply_payload", original)
     with transaction(factory) as session:
         session.get(Job, job_id).state = JobState.QUEUED
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                 adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert len(adapter.calls) == 2
 
@@ -94,7 +92,6 @@ def test_review_cache_separates_frozen_adjudication_and_rejects_unknown(fake_pro
                 else:
                     scope["adjudication_protocol"] = version
                 job.range_json = json.dumps(scope)
-        result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                   adapter_factory=lambda *_: adapter)
+        result = run_with_adapter(client, job_id, adapter)
         assert result.state is (JobState.FAILED if key == "future" else JobState.COMPLETED)
         assert len(adapter.calls) == calls

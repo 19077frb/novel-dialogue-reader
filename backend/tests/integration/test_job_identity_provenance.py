@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 
+from fixtures.api import import_sample
 from ndr.domain.enums import CharacterSource
 from ndr.jobs.scheduler import _apply_confirmed_roster, _cache_key_for
 from ndr.scenes.runner import _messages_for
@@ -24,9 +25,7 @@ def test_actual_roster_loading_preserves_independent_provenance_columns(
     migrated_client, source, confirmed, confirmation,
 ):
     client = migrated_client
-    data = client.post("/api/books/import", files={
-        "file": ("source.txt", "第一章\n「你好。」".encode(), "text/plain"),
-    }).json()["data"]
+    data = import_sample(client, "第一章\n「你好。」", filename="source.txt")
     base = f"/api/books/{data['book_id']}"
     chapter = client.get(f"{base}/chapters").json()["data"][0]
     response = client.put(f"{base}/chapters/{chapter['id']}/character-roster", json={

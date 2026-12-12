@@ -7,6 +7,8 @@ from sqlalchemy import select
 from tests.integration.test_character_directory import _auto_job, _merge_group
 from tests.integration.test_character_directory import populated as populated
 
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.characters.auto_merge import run_auto_merge_job
 from ndr.domain.enums import InferenceRunState, JobKind, JobState
 from ndr.llm.adapters.fake import FakeProviderAdapter
@@ -128,7 +130,6 @@ def test_projected_checkpoint_pause_resume_rebuilds_same_visible_identity_facts(
 ):
     from dataclasses import replace
 
-    from integration.test_expression_pipeline import StageAdapter, prepare
     from ndr.characters.facts import CharacterIdentityFact
     from ndr.context.budget import BOUNDED_BLOCK_POLICY
     from ndr.jobs import scheduler
@@ -188,8 +189,7 @@ def test_projected_checkpoint_pause_resume_rebuilds_same_visible_identity_facts(
     monkeypatch.setattr(scheduler, "_apply_payload", pause_after_first_apply)
     policy = replace(BOUNDED_BLOCK_POLICY, dialogue_target_limit=1)
     adapter = StageAdapter(["林舟"])
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                policy=policy, adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter, policy=policy)
     assert outcome.state is JobState.PAUSED, outcome.errors
     with transaction(factory) as session:
         job = session.get(Job, job_id)
@@ -199,8 +199,7 @@ def test_projected_checkpoint_pause_resume_rebuilds_same_visible_identity_facts(
         assert saved["character_id"] == person_id
         assert "identity_records" not in saved and "relations" not in saved
         job.state = JobState.QUEUED
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                policy=policy, adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter, policy=policy)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert len(observed) == len(adapter.calls) == 2
     assert observed[0] == observed[1]

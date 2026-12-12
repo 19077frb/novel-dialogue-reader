@@ -10,6 +10,8 @@ from tests.integration.test_attribution_engine import (
     _with_session,
 )
 
+from fixtures.expressions import StageAdapter, prepare
+from fixtures.jobs import run_with_adapter
 from ndr.scenes.state import SceneState
 from ndr.storage.models import Annotation, AnnotationHistory, ReviewItem, SceneMembership
 
@@ -61,8 +63,6 @@ def test_window_reads_and_flushes_are_batched(migrated_client, migrated_settings
 def test_production_compiles_before_writer_and_rechecks_binding(fake_provider_client, monkeypatch):
     import json
 
-    from tests.integration.test_expression_pipeline import StageAdapter, prepare
-
     from ndr.jobs import scheduler
     from ndr.storage.models import Job
 
@@ -86,7 +86,6 @@ def test_production_compiles_before_writer_and_rechecks_binding(fake_provider_cl
 
     monkeypatch.setattr(scheduler, "_apply_payload", checked)
     adapter = StageAdapter(["林舟"])
-    result = scheduler.run_job(factory, client.app.state.settings,
-                               job_id=job_id, adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job_id, adapter)
     assert result.state.value == "COMPLETED"
     assert seen == [True]

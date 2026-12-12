@@ -15,12 +15,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import import_sample, session_scope
+from fixtures.api import import_sample
+from fixtures.database import session_scope
 from ndr.config import Settings
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs.scheduler import ensure_windows, run_job
 from ndr.recovery.service import recover_on_startup
-from ndr.storage.engine import create_db_engine, create_session_factory
 from ndr.storage.models import InferenceRun, Job, JobWindow
 from ndr.storage.transactions import transaction
 
@@ -29,11 +29,8 @@ from ndr.storage.transactions import transaction
 def factory(migrated_settings: Settings):
     """隔离数据库上的 session factory（测试结束后释放引擎）。"""
 
-    engine = create_db_engine(migrated_settings)
-    try:
-        yield create_session_factory(engine)
-    finally:
-        engine.dispose()
+    with session_scope(migrated_settings) as sessions:
+        yield sessions
 
 
 def _create_profile(

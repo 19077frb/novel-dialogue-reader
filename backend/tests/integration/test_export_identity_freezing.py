@@ -2,7 +2,8 @@ import json
 
 from sqlalchemy import select
 
-from fixtures.corrections import import_sample, session_scope
+from fixtures.api import import_sample
+from fixtures.database import session_scope
 from ndr.characters.facts import IdentityProfileUpdate
 from ndr.storage.models import BookCharacter, BookVersion, ExportSnapshot, Scene, SpeakerGroup
 from ndr.storage.transactions import transaction

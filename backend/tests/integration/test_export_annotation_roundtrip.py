@@ -19,13 +19,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from fixtures.corrections import (
-    annotations_of,
-    create_fake_profile,
-    import_sample,
-    run_deterministic_job,
-    session_scope,
-)
+from fixtures.api import create_fake_profile, import_sample
+from fixtures.corrections import annotations_of, run_deterministic_job
+from fixtures.database import session_scope
 from ndr.ingest.query import load_canonical_text
 from ndr.storage.models import (
     Annotation,
@@ -86,9 +82,7 @@ def test_nested_thought_colors_and_owners_survive_epub_roundtrip(
 ):
     client = fake_provider_client
     sample = "第一章\n「她想『明天见』，然后离开了。」\n『明天见』\n"
-    data = client.post("/api/books/import", files={
-        "file": ("nested-thought.txt", sample.encode(), "text/plain"),
-    }).json()["data"]
+    data = import_sample(client, sample, filename="nested-thought.txt")
     with transaction(client.app.state.session_factory) as session:
         quotes = list(session.scalars(select(Quote).where(
             Quote.book_version_id == data["book_version_id"],
@@ -437,8 +431,8 @@ def test_css_normalized_epub_roundtrip_preserves_text_annotations_and_processed_
 ) -> None:
     from xml.sax.saxutils import escape
 
-    from fixtures.corrections import SAMPLE
     from fixtures.epub_factory import Document, EpubSpec, build_epub
+    from fixtures.texts import RAIN_BOOK as SAMPLE
 
     body = (
         '<div style="float:right"><p>原</p><p>创</p><p>者</p></div>'

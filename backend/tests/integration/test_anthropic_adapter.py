@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from fixtures.api import import_sample
 from ndr.domain.enums import CredentialMode
 from ndr.jobs.service import profile_snapshot
 from ndr.llm.adapters import AdapterSpec, AnthropicMessagesAdapter, build_adapter
@@ -249,9 +250,7 @@ def test_roster_finalization_recovery_does_not_resend_anthropic(migrated_client,
     from ndr.storage.run_archive import decode_archive
 
     client = migrated_client
-    book = client.post("/api/books/import", files={
-        "file": ("authored.txt", '第一章\n林舟说：「早上好。」'.encode(), "text/plain"),
-    }).json()["data"]
+    book = import_sample(client, '第一章\n林舟说：「早上好。」', filename="authored.txt")
     chapter = client.get(f"/api/books/{book['book_id']}/chapters").json()["data"][0]
     profile = client.post("/api/model-profiles", json={
         "name": "isolated", "protocol": "anthropic-messages", "model": "fixture",

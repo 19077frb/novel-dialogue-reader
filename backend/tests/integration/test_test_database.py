@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from fixtures.corrections import import_sample
+from fixtures.api import import_sample
 from fixtures.database import initialize_test_database
 from ndr.config import Settings
 from ndr.storage.engine import head_revision

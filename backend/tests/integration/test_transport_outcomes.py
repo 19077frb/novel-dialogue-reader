@@ -4,7 +4,8 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from integration.test_expression_pipeline import prepare
+from fixtures.expressions import prepare
+from fixtures.jobs import run_with_adapter
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs import scheduler
 from ndr.jobs.service import _spent_tokens
@@ -17,10 +18,7 @@ from ndr.storage.transactions import transaction
 
 
 def _run(client, job, adapter):
-    return scheduler.run_job(
-        client.app.state.session_factory, client.app.state.settings,
-        job_id=job["id"], adapter_factory=lambda *_: adapter,
-    )
+    return run_with_adapter(client, job["id"], adapter)
 
 
 @pytest.mark.parametrize("adapter_class", [ChatCompletionsAdapter, AnthropicMessagesAdapter])

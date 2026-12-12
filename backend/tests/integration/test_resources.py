@@ -6,6 +6,7 @@ import hashlib
 
 from fastapi.testclient import TestClient
 
+from fixtures.api import import_sample
 from fixtures.epub_factory import Document, EpubSpec, build_epub, minimal_spec, ruby_and_image_spec
 from ndr.config import Settings
 
@@ -120,10 +121,7 @@ def test_resource_ids_are_scoped_to_the_book(migrated_client: TestClient) -> Non
 
 
 def test_txt_book_has_no_resources(migrated_client: TestClient) -> None:
-    txt = migrated_client.post(
-        "/api/books/import",
-        files={"file": ("sample.txt", "第一章\n正文。\n".encode("utf-8"), "text/plain")},
-    ).json()["data"]
+    txt = import_sample(migrated_client, "第一章\n正文。\n", filename="sample.txt")
     response = migrated_client.get(f"/api/books/{txt['book_id']}/resources/r0001")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"

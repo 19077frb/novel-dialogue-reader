@@ -10,6 +10,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
+from fixtures.expressions import StageAdapter
+from fixtures.expressions import prepare as prepare_dialogue
+from fixtures.jobs import run_with_adapter
 from ndr.diagnostics import log_failure, start_diagnostics, stop_diagnostics
 from ndr.domain.enums import JobKind, JobState
 from ndr.jobs import local_finalization, scheduler
@@ -78,8 +81,7 @@ def test_returned_receipt_survives_persistent_lock_without_redispatch(
     client = fake_provider_client
     factory, settings = client.app.state.session_factory, client.app.state.settings
     if kind == "dialogue":
-        from tests.integration.test_expression_pipeline import StageAdapter, prepare
-        create, _ = prepare(client)
+        create, _ = prepare_dialogue(client)
         job_id = create("pending-local-receipt")["id"]
         with factory() as session:
             job = session.get(Job, job_id)
@@ -157,9 +159,8 @@ def test_failed_exception_settlement_is_retried_after_worker_exit(fake_provider_
 
 
 def test_dialogue_planning_precedes_writer_and_prepare_commit_retries(fake_provider_client, monkeypatch):
-    from tests.integration.test_expression_pipeline import StageAdapter, prepare
     client = fake_provider_client
-    create, factory = prepare(client)
+    create, _ = prepare_dialogue(client)
     job_id = create("prepare-lock")["id"]
     load = scheduler.load_window_inputs
     checked = []
@@ -183,8 +184,7 @@ def test_dialogue_planning_precedes_writer_and_prepare_commit_retries(fake_provi
     monkeypatch.setattr(Session, "commit", fail_preparation_once)
     monkeypatch.setattr("ndr.storage.transactions.time.sleep", lambda _: None)
     adapter = StageAdapter(["林舟"])
-    outcome = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                                adapter_factory=lambda *_: adapter)
+    outcome = run_with_adapter(client, job_id, adapter)
     assert outcome.state is JobState.COMPLETED, outcome.errors
     assert checked and all(checked)
     assert failures
@@ -194,9 +194,8 @@ def test_dialogue_planning_precedes_writer_and_prepare_commit_retries(fake_provi
     JobKind.INFERENCE, JobKind.CHARACTER_ROSTER, JobKind.CHARACTER_MERGE,
 ])
 def test_initial_read_contention_pauses_only_unstarted_jobs(fake_provider_client, monkeypatch, kind):
-    from tests.integration.test_expression_pipeline import prepare
     client = fake_provider_client
-    create, factory = prepare(client)
+    create, factory = prepare_dialogue(client)
     job_id = create("blocked-start")["id"]
     with factory.begin() as session:
         session.get(Job, job_id).kind = kind
@@ -226,9 +225,8 @@ def test_initial_read_contention_pauses_only_unstarted_jobs(fake_provider_client
 def test_dispatcher_retries_only_the_read_and_preserves_a_finished_job(
     fake_provider_client, monkeypatch,
 ):
-    from tests.integration.test_expression_pipeline import StageAdapter, prepare
     client = fake_provider_client
-    create, factory = prepare(client)
+    create, factory = prepare_dialogue(client)
     job_id = create("read-once")["id"]
     execute = Session.execute
 
@@ -238,8 +236,7 @@ def test_dispatcher_retries_only_the_read_and_preserves_a_finished_job(
 
     monkeypatch.setattr(Session, "execute", fail_once)
     adapter = StageAdapter(["林舟"])
-    result = scheduler.run_job(factory, client.app.state.settings, job_id=job_id,
-                               adapter_factory=lambda *_: adapter)
+    result = run_with_adapter(client, job_id, adapter)
     assert result.state is JobState.COMPLETED
     assert [call["payload"].get("review_stage") for call in adapter.calls] == [None, "review:1"]
     with monkeypatch.context() as patch:

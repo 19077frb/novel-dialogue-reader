@@ -6,7 +6,7 @@ import json
 import pytest
 from sqlalchemy import delete, event, select, update
 
-from fixtures.corrections import import_sample
+from fixtures.api import import_sample
 from ndr.api import exports as export_api
 from ndr.domain.enums import ContentNodeType, ExportStylePreset
 from ndr.exports import render as renderer

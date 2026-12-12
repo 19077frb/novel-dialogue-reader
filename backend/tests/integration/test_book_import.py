@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from fixtures.database import counted_queries
 from fixtures.epub_factory import build_epub, minimal_spec
+from fixtures.texts import UNICODE_BOOK as SAMPLE
 from ndr.app import create_app
 from ndr.config import Settings
 from ndr.ingest.service import persist_parsed
@@ -26,17 +27,6 @@ from ndr.ingest.txt import parse_txt
 from ndr.storage.engine import create_session_factory
 from ndr.storage.models import Book, ContentNode, TextMapping
 from ndr.storage.transactions import transaction
-
-SAMPLE = (
-    "第一章 雨夜\n"
-    "「雨停了。」少女合上伞。\n"
-    "少年没有回答。\n"
-    "\n"
-    "「……谢谢。」她低声说。\n"
-    "第二章 转折\n"
-    "𠮷野家的猫🐈跳上窗台。\n"
-    "「雨停了。」少女合上伞。\n"
-)
 
 
 def _import(client: TestClient, raw: bytes, *, filename: str = "雨夜.txt", encoding: str | None = None):

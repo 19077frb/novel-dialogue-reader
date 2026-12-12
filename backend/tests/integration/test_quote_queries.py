@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from fixtures.corrections import import_sample
+from fixtures.api import import_sample
 from ndr.domain.enums import AnnotationSource, AnnotationStatus, QuoteKind
 from ndr.storage.models import (
     Annotation,
