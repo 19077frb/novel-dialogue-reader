@@ -10,6 +10,7 @@ import {
   resumeJob,
   runJobNow,
 } from '../api/jobs'
+import { announceJob } from '../processing/taskActivity'
 import type { JobDetailOut } from '../api/types'
 import { outputRejected, TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 import { CollapsibleBlock } from './CollapsibleBlock'
@@ -102,6 +103,7 @@ export function JobPanel({ jobId, onUpdate, compact = false }: JobPanelProps) {
       else if (value === 'reconcile_retry') await reconcileJob(jobId, 'retry', job.data?.calls)
     },
     onSuccess: () => {
+      announceJob(jobId)
       void queryClient.invalidateQueries({ queryKey: queryKeys.job(jobId) })
       void queryClient.invalidateQueries({ queryKey: ['job-recovery', jobId] })
       void queryClient.invalidateQueries({ queryKey: ['annotations'] })

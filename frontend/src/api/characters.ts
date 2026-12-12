@@ -2,6 +2,7 @@
  * 章节人物名单：模型先识别人物，用户确认后再进行对白归属。
  */
 import { apiData } from './client'
+import { trackOperation } from '../processing/taskActivity'
 import type {
   BookCharacterOut,
   InferenceOptions,
@@ -141,14 +142,9 @@ export function confirmCharacterRoster(
     expected_version: input.expectedVersion,
     confirmation_mode: input.confirmationMode ?? 'manual',
   }
-  return apiData<ChapterRosterOut>(
-    `/api/books/${bookId}/chapters/${chapterId}/character-roster`,
-    {
-      method: 'PUT',
-      signal,
-      body: payload,
-    },
-  )
+  return trackOperation({ kind: 'CONFIRM', bookId, chapterId }, () => apiData<ChapterRosterOut>(
+    `/api/books/${bookId}/chapters/${chapterId}/character-roster`, { method: 'PUT', signal, body: payload },
+  ))
 }
 
 export function startCharacterAutoMerge(bookId: string, input: CharacterAutoMergeIn): Promise<JobDetailOut> {

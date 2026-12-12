@@ -3,6 +3,7 @@ import { estimateRange, dialogueStrategyDisabledReason } from '../api/jobs'
 import type { ProcessingPreferences } from './preferences'
 import { estimateRosterTokens } from './preferences'
 import { mapWithConcurrency } from './concurrency'
+import { announceAutomatic } from './taskActivity'
 import { getGeneralSettings } from '../settings/preferences'
 import { chapterFilterReason, normalizeChapterFilter } from './chapterFilter'
 import {
@@ -46,6 +47,7 @@ export function stopAutomaticProcessing() {
     session.blocked = true
     session.revision += 1
     session.message = '自动处理已停止，已发送的请求会完成后退出。'
+    if (!isBatchRunning(bookId)) announceAutomatic(bookId, 'stopped')
   }
   stopAutomaticBatches()
 }
@@ -57,12 +59,18 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
   let allowance
   try { allowance = automaticAllowance(bookId, bookVersionId) }
   catch (error) {
-    session.message = error instanceof Error ? error.message : '读取自动任务记录失败，请先检查任务队列。'
+    const message = error instanceof Error ? error.message : '读取自动任务记录失败，请先检查任务队列。'
+    if (!signal?.aborted && session.message !== message) announceAutomatic(bookId, 'failed')
+    session.message = message
     return
   }
   session.spent = allowance?.spent ?? session.spent
   const strategyReason = dialogueStrategyDisabledReason(preferences.dialogueStrategy, preferences.maxRecheckRounds)
-  if (strategyReason) { session.message = strategyReason; return }
+  if (strategyReason) {
+    if (!signal?.aborted && session.message !== strategyReason) announceAutomatic(bookId, 'failed')
+    session.message = strategyReason
+    return
+  }
   const appending = canAppendAutomaticProcessing(bookId, bookVersionId)
   if (planningBooks.has(bookId) || (activeBook && !appending) || (hasBatchWork() && !appending)
     || session.blocked || !preferences.profileId) return
@@ -93,6 +101,7 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
       if (status.active_jobs > 0) { session.message = '等待当前任务结束后自动处理。'; return }
     }
     if (preferences.tokenLimit !== null && session.spent >= preferences.tokenLimit) {
+      announceAutomatic(bookId, 'budget')
       session.blocked = true; session.message = '自动处理额度已用完，请调整或刷新额度后重试。'; return
     }
     const chapters = await fetchChapters(bookId)
@@ -173,6 +182,7 @@ export async function scheduleAutomaticProcessing(bookId: string, bookVersionId:
     if (stale()) return
     session.blocked = true
     session.message = reason instanceof Error ? reason.message : '自动处理失败，请重试。'
+    announceAutomatic(bookId, 'failed', chapterId)
   } finally {
     releasePlanning()
     if (ownsActiveBook) activeBook = null

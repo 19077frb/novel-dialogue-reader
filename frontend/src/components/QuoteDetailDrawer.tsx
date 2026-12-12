@@ -342,7 +342,7 @@ export function QuoteDetailDrawer({
           <details open={showRecheck} onToggle={(event) => setShowRecheck(event.currentTarget.open)}>
             <summary data-testid="recheck-toggle">局部复核（会调用模型，可能产生费用）</summary>
             {showRecheck && (
-              <RecheckPanel quoteId={quoteId} onStarted={() => refreshAll()} />
+              <RecheckPanel quoteId={quoteId} chapterId={data.quote.chapter_id} onStarted={() => refreshAll()} />
             )}
           </details>
         </>

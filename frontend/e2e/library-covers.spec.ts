@@ -13,7 +13,9 @@ test('EPUB 封面随导入显示，刷新保留，图片失败回到占位并可
 
   const card = page.getByTestId('book-card').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
   const cover = card.locator('.ndr-book-cover img')
-  await expect(cover).toBeVisible()
+  // Earlier flows can put the newly imported, lazy-loaded cover well below the fold.
+  await card.scrollIntoViewIfNeeded()
+  await expect(cover).toBeInViewport()
   await expect.poll(() => cover.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
   const source = await cover.getAttribute('src')
   expect(source).toMatch(/\/api\/books\/[^/]+\/resources\//)

@@ -15,6 +15,9 @@ export interface SingleWorkflow {
   clearManualStatus?: boolean
   stopRequested?: boolean
   bookId: string; versionId: string; chapterId: string | null
+  chapterTitle?: string | null
+  chapterNumber?: number
+  windowCount?: number
   startCp: number; endCp: number; mode: 'preview' | 'process'
   concurrency: number; completeChapter: boolean; running: boolean; error: string | null
   tasks: { windowId: string; ordinal: string; input: CreateJobInput; submitted?: boolean; job: JobDetailOut | null; error: string | null }[]

@@ -1,5 +1,6 @@
 /** 书籍/导入/阅读/候选引语相关的查询与写操作封装（TanStack Query 使用）。 */
 import { apiData, apiRequest, apiUpload } from './client'
+import { trackOperation } from '../processing/taskActivity'
 import type {
   BookOut,
   ChapterOut,
@@ -181,10 +182,9 @@ export function fetchQuoteNormalizations(
 export function refreshQuoteNormalizations(
   bookId: string,
 ): Promise<QuoteNormalizationRefreshOut> {
-  return apiData<QuoteNormalizationRefreshOut>(
-    `/api/books/${bookId}/quote-normalizations/refresh`,
-    { method: 'POST' },
-  )
+  return trackOperation({ kind: 'RECOMPUTE', bookId }, () => apiData<QuoteNormalizationRefreshOut>(
+    `/api/books/${bookId}/quote-normalizations/refresh`, { method: 'POST' },
+  ))
 }
 
 export function updateQuoteNormalization(
@@ -192,10 +192,9 @@ export function updateQuoteNormalization(
   normalizationId: string,
   input: QuoteNormalizationUpdateIn,
 ): Promise<QuoteNormalizationRefreshOut> {
-  return apiData<QuoteNormalizationRefreshOut>(
-    `/api/books/${bookId}/quote-normalizations/${normalizationId}`,
-    { method: 'PUT', body: input },
-  )
+  return trackOperation({ kind: 'RECOMPUTE', bookId }, () => apiData<QuoteNormalizationRefreshOut>(
+    `/api/books/${bookId}/quote-normalizations/${normalizationId}`, { method: 'PUT', body: input },
+  ))
 }
 
 export interface ImportInput {
@@ -209,11 +208,12 @@ export function importBook(input: ImportInput, signal?: AbortSignal): Promise<Im
   form.append('file', input.file)
   if (input.encoding) form.append('encoding', input.encoding)
   if (input.title) form.append('title', input.title)
-  return apiUpload<ImportResult>('/api/books/import', form, { signal })
+  return trackOperation({ kind: 'IMPORT' }, () => apiUpload<ImportResult>('/api/books/import', form, { signal }),
+    result => result.import_status)
 }
 
 export function mergeBooks(input: MergeBooksIn) {
-  return apiData<MergeResult>('/api/books/merge', { method: 'POST', body: input })
+  return trackOperation({ kind: 'VOLUMES' }, () => apiData<MergeResult>('/api/books/merge', { method: 'POST', body: input }))
 }
 
 export function mergeFiles(input: {
@@ -230,7 +230,7 @@ export function mergeFiles(input: {
     form.append('files', volume.file)
     form.append('titles', volume.title)
   }
-  return apiUpload<MergeResult>('/api/books/merge-files', form)
+  return trackOperation({ kind: 'VOLUMES' }, () => apiUpload<MergeResult>('/api/books/merge-files', form))
 }
 
 export interface ProgressInput {
