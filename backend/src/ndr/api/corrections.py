@@ -150,8 +150,6 @@ def get_review_item_route(
         version_id = gap.book_version_id if gap is not None else None
     if version_id is None:
         raise ApiError.not_found("待确认项的目标已不存在", review_item_id=item_id)
-    from ..storage.models import BookVersion
-
     version = session.get(BookVersion, version_id)
     if version is None:
         raise ApiError.not_found("书籍版本不存在", book_version_id=version_id)

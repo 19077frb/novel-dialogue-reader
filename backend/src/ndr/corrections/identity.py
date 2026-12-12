@@ -241,8 +241,8 @@ def apply_speaker_revision(
     session.flush()
     outcome.correction_id = correction.id
 
+    write_annotation_history(session, touched, correction_id=correction.id)
     for annotation in touched:
-        write_annotation_history(session, annotation, correction_id=correction.id)
         annotation.speaker_id = after_map[annotation.quote_id]
         annotation.stale = True
         annotation.version = int(annotation.version) + 1
@@ -263,12 +263,7 @@ def apply_speaker_revision(
     outcome.scene_version = scene.version
     outcome.affected_quote_ids = list(after_map)
 
-    touched_annotations = [
-        row for row in _scene_annotations(session, scene.id) if row.quote_id in after_map
-    ]
-    impact = mark_stale(
-        session, touched_annotations, correction_id=correction.id, exclude_quote_ids=set()
-    )
+    impact = mark_stale(session, touched, correction_id=correction.id)
     outcome.stale_quote_ids = impact.quote_ids
     return outcome
 

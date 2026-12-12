@@ -137,6 +137,7 @@ export function submitQuoteCorrection(
 
 export interface GapCorrectionInput {
   decision: GapDecision
+  expectedDecision?: GapDecision
   expectedSceneVersion?: number | null
   note?: string
 }
@@ -151,6 +152,7 @@ export function submitGapCorrection(
     signal,
     body: {
       decision: input.decision,
+      expected_decision: input.expectedDecision,
       expected_scene_version: input.expectedSceneVersion ?? null,
       note: input.note ?? '',
     },

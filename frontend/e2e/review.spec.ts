@@ -27,6 +27,42 @@ async function openReader(page: Page, title = 'sample-utf8') {
 }
 
 test.describe('待确认队列与确认抽屉', () => {
+  test('按章核对靠后的场景边界，不预读全书间隔', async ({ page, request }, info) => {
+    const file = { name: 'boundaries.txt', mimeType: 'text/plain',
+      buffer: Buffer.from('第一章\n' + '「起风了。」她关上窗。\n'.repeat(203) + '第二章 天晴\n「出发吧。」') }
+    const imported = await request.post('/api/books/import', { multipart: { file } })
+    expect(imported.ok()).toBeTruthy()
+    const { book_id } = (await imported.json()).data
+    const base = `/api/books/${book_id}`
+    const { items } = (await (await request.get(`${base}/gaps?limit=500`)).json()).data
+    expect(items.length).toBeGreaterThan(200)
+    const correction = await request.post(`/api/gaps/${items.at(-1).gap_id}/corrections`, {
+      data: { decision: 'UNCERTAIN' },
+    })
+    expect(correction.ok()).toBeTruthy()
+    const reads: string[] = []
+    page.on('request', req => { if (req.url().includes('/gaps?')) reads.push(req.url()) })
+    await page.goto(`/books/${book_id}/review`)
+    await page.getByTestId('review-chapter').selectOption({ index: 2 })
+    await page.getByTestId('review-open-gap').click()
+    await expect(page.getByTestId('quote-context')).toContainText('「出发吧。」')
+    expect(reads).toEqual([])
+    for (const width of [1440, 1024, 820, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.emulateMedia({ colorScheme: width === 390 || width === 1024 ? 'dark' : 'light' })
+      await expect(page.getByTestId('gap-decision-BREAK')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      if (width === 1440 || width === 390) {
+        await page.screenshot({ path: info.outputPath(`review-${width}.png`), fullPage: true, animations: 'disabled' })
+      }
+    }
+    await page.getByTestId('gap-decision-BREAK').click()
+    await expect(page.getByTestId('review-empty')).toBeVisible()
+    await page.getByTestId('review-status').selectOption('RESOLVED')
+    await page.getByTestId('review-open-gap').click()
+    await expect(page.getByTestId('gap-decision-BREAK')).toBeDisabled()
+  })
+
   test('局部复核共享思考设置并把覆盖参数传给任务', async ({ page }) => {
     const profileName = '局部复核思考配置'
     await createFakeProfile(page, profileName)

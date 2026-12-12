@@ -988,32 +988,67 @@ textarea:focus-visible {
 
 /* ---------- 待确认队列与确认抽屉 ---------- */
 
+.ndr-review > section { margin-top: var(--ndr-page-content-gap); }
 .ndr-review-filters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(0, 1.5fr) auto;
   gap: 12px;
   align-items: end;
 }
-
-.ndr-review-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: 10px;
+.ndr-review-counts {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ndr-border);
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
 }
-
-.ndr-review-list li {
-  border: 1px solid var(--ndr-border);
-  border-radius: var(--ndr-radius-control);
-  padding: 10px;
+.ndr-review-counts b { color: var(--ndr-accent); font-size: 1.12rem; }
+.ndr-review-counts .hint { margin-left: auto; }
+.ndr-review-list { list-style: none; padding: 0; margin: 12px 0 0; }
+.ndr-review-list > li {
+  border-top: 1px solid var(--ndr-border);
+  padding-block: 18px;
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 24px;
+  overflow-wrap: anywhere;
 }
-
+.ndr-review-list > li:last-child { padding-bottom: 0; }
+.ndr-review-item-main { font-size: .85rem; }
+.ndr-review-item-main strong { color: var(--ndr-accent); }
 .ndr-review-text {
-  flex: 1 1 240px;
-  min-width: 0;
+  grid-column: 1;
+  margin: 0;
+  white-space: pre-line;
+  font-family: var(--ndr-font-reading);
+  font-size: 1.08rem;
+  line-height: 1.8;
+}
+.ndr-review-item-actions { grid-area: 1 / 2 / span 2; align-self: center; }
+.ndr-review-boundary { grid-column: 1 / -1; display: grid; gap: 8px; }
+.ndr-review-boundary .ndr-quote-context { background: var(--ndr-panel); }
+.ndr-review-boundary .ndr-candidates {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 188px), 1fr));
+  margin: 0;
+  gap: 12px;
+}
+.ndr-gap-decision .ndr-candidates > li { flex-wrap: nowrap; gap: 10px; }
+.ndr-review-filters button { min-height: 44px; }
+.ndr-review-boundary .hint { margin-block: 0; }
+.ndr-gap-decision button { flex-shrink: 0; }
+@media (max-width: 860px) {
+  .ndr-review-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ndr-review-counts .hint { flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+  .ndr-review-filters, .ndr-review-list > li { grid-template-columns: minmax(0, 1fr); }
+  .ndr-review-counts strong { flex-basis: 100%; }
+  .ndr-review-item-actions { grid-area: auto; }
+  .ndr-review-item-actions button { width: 100%; }
 }
 
 .ndr-drawer-backdrop {

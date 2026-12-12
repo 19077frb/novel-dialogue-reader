@@ -14,7 +14,7 @@ const DECISIONS: { value: GapDecision; label: string; hint: string }[] = [
 ]
 
 export interface GapDecisionControlsProps {
-  gap: GapOut
+  gap: Pick<GapOut, 'decision'>
   busy?: boolean
   onDecide: (decision: GapDecision) => void
 }

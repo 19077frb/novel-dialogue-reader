@@ -9,7 +9,7 @@ export interface QuoteContextProps {
   text: string
   after: string
   contextWindowCp: number
-  onExpand: () => void
+  onExpand?: () => void
 }
 
 export function QuoteContext({
@@ -31,9 +31,9 @@ export function QuoteContext({
         </mark>
         {after}
       </p>
-      <button type="button" onClick={onExpand} data-testid="expand-context">
+      {onExpand && <button type="button" onClick={onExpand} data-testid="expand-context">
         展开更多原文
-      </button>
+      </button>}
     </div>
   )
 }

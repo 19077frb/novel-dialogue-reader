@@ -2720,6 +2720,7 @@ export interface components {
         /** GapCorrectionIn */
         GapCorrectionIn: {
             decision: components["schemas"]["GapDecision"];
+            expected_decision?: components["schemas"]["GapDecision"] | null;
             /** Expected Scene Version */
             expected_scene_version?: number | null;
             /**
@@ -3593,6 +3594,9 @@ export interface components {
         /** ReviewItemDetailOut */
         ReviewItemDetailOut: {
             item: components["schemas"]["ReviewItemOut"];
+            gap_decision?: components["schemas"]["GapDecision"] | null;
+            /** Left Scene Version */
+            left_scene_version?: number | null;
             annotation?: components["schemas"]["AnnotationStateOut"] | null;
             scene?: components["schemas"]["SceneRefOut"] | null;
             /**
@@ -3617,6 +3621,11 @@ export interface components {
             quote_id?: string | null;
             /** Gap Id */
             gap_id?: string | null;
+            /**
+             * Chapter Id
+             * @description 列表所属章。场景边界按右侧对白归章。
+             */
+            chapter_id?: string | null;
             /**
              * Target Text
              * @description 待确认目标对应的原文片段。

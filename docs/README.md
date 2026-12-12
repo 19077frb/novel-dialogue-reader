@@ -6,7 +6,7 @@
 | --- | --- |
 | 第一次用，或换电脑 | [安装与启动](../README.md#安装与启动) · [升级与迁移书库](RELEASING.md#书库升级和迁移) |
 | 读书、标记段落、带走标注 | [导入](USER_GUIDE.md#导入书籍) · [阅读](USER_GUIDE.md#阅读页) · [书签](USER_GUIDE.md#书签页) · [导出](USER_GUIDE.md#导出窗口) |
-| 识别说话人、核对错标 | [模型配置](USER_GUIDE.md#模型配置页) · [处理一章](USER_GUIDE.md#预览与处理页) · [核对对白](USER_GUIDE.md#待确认队列页) · [整理人物](USER_GUIDE.md#全书人物页) |
+| 识别说话人、核对错标 | [模型配置](USER_GUIDE.md#模型配置页) · [处理一章](USER_GUIDE.md#预览与处理页) · [核对对白和场景边界](USER_GUIDE.md#待确认队列页) · [整理人物](USER_GUIDE.md#全书人物页) |
 | 控制用量、处理失败或中断 | [选择处理策略](PROCESSING_OPTIONS.md) · [生成与思考设置](USER_GUIDE.md#生成与思考设置) · [任务队列](USER_GUIDE.md#任务队列页) |
 | 查日志、维护书库 | [日志与容量](../DEVELOPMENT.md#日志排查与容量) · [空间维护](../DEVELOPMENT.md#数据库空间维护) · [离线目录维护](../DEVELOPMENT.md#离线目录维护) |
 | 改代码或对接接口 | [开发环境](../DEVELOPMENT.md#2-本地开发) · [运行验证](../DEVELOPMENT.md#7-测试要求) · [数据语义](CONTRACTS.md) · [接口字段](openapi.json) |

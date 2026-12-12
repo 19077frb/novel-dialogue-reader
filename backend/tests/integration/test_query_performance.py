@@ -70,6 +70,12 @@ def test_review_text_and_counts_without_target_query_amplification(
         )
         version_id = outcome.version.id
         quotes = list(session.scalars(select(Quote).where(Quote.book_version_id == version_id)))
+        other = import_txt(session, migrated_settings, filename="book.txt", raw="「另一册」".encode())
+        other_quote = session.scalar(select(Quote).where(Quote.book_version_id == other.version.id))
+        other_id = other.version.id
+        session.add(ReviewItem(
+            target_type=ReviewTargetType.QUOTE, quote_id=other_quote.id, reason=ReviewReason.OTHER,
+        ))
         for quote in quotes:
             for reason in (ReviewReason.USER_FLAGGED, ReviewReason.STALE_DEPENDENCY):
                 session.add(
@@ -77,6 +83,8 @@ def test_review_text_and_counts_without_target_query_amplification(
                         target_type=ReviewTargetType.QUOTE,
                         quote_id=quote.id,
                         reason=reason,
+                        queue_status=(ReviewQueueStatus.PENDING if reason == ReviewReason.USER_FLAGGED
+                                      else ReviewQueueStatus.RESOLVED),
                         candidates_json='{"large":"' + "x" * 10000 + '"}',
                     )
                 )
@@ -91,8 +99,17 @@ def test_review_text_and_counts_without_target_query_amplification(
         counts = review_counts(session, version_id)
         assert counts.total == len(quotes) * 2
         assert counts.targets_total == len(quotes)
-        assert len(queries) == 3
+        assert counts.targets_by_status == {"PENDING": len(quotes), "RESOLVED": len(quotes)}
+        assert counts.by_reason == {"USER_FLAGGED": len(quotes), "STALE_DEPENDENCY": len(quotes)}
+        assert len(queries) == 1
         assert not any(isinstance(row, ReviewItem) for row in session.identity_map.values())
+        first, cursor = list_review_items(session, book_version_id=version_id, limit=3)
+        rest, _ = list_review_items(session, book_version_id=version_id, cursor=cursor)
+        assert first + rest == [row.model_copy(update={"target_text": ""}) for row in rows]
+        legacy = encode_cursor([first[-1].id])
+        assert list_review_items(session, book_version_id=version_id, cursor=legacy)[0] == rest
+        [old], _ = list_review_items(session, book_version_id=other_id)
+        assert old.candidates == {}
 
 
 def test_content_pages_do_not_repeat_zero_length_nodes_or_other_chapters(

@@ -144,6 +144,7 @@ class CorrectionOut(ApiModel):
 
 class GapCorrectionIn(ApiModel):
     decision: GapDecision
+    expected_decision: GapDecision | None = None
     expected_scene_version: int | None = Field(default=None, ge=1)
     note: str = Field(default="", max_length=1000)
 
@@ -248,6 +249,7 @@ class ReviewItemOut(ApiModel):
     target_type: ReviewTargetType
     quote_id: str | None = None
     gap_id: str | None = None
+    chapter_id: str | None = Field(default=None, description="列表所属章。场景边界按右侧对白归章。")
     target_text: str = Field(default="", description="待确认目标对应的原文片段。")
     reason: ReviewReason
     queue_status: ReviewQueueStatus
@@ -269,6 +271,8 @@ class ReviewItemCountsOut(ApiModel):
 
 class ReviewItemDetailOut(ApiModel):
     item: ReviewItemOut
+    gap_decision: GapDecision | None = None
+    left_scene_version: int | None = Field(default=None, ge=1)
     annotation: AnnotationStateOut | None = None
     scene: SceneRefOut | None = None
     context_before: str = ""

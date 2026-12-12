@@ -8,10 +8,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, literal, select
 from sqlalchemy.orm import Session
 
 from ..api.errors import ApiError
@@ -25,7 +26,7 @@ from ..domain.corrections import (
 )
 from ..domain.enums import ErrorCode, QuoteKind, ReviewQueueStatus, ReviewReason
 from ..domain.quotes import QuoteDetailOut
-from ..json_values import load_json
+from ..json_values import json_object
 from ..storage.models import Annotation, Gap, Quote, ReviewItem, Scene, SpeakerGroup
 from .invalidator import upsert_review_item
 from .scenes import label_map_for_scene
@@ -60,26 +61,13 @@ def scene_ref_out(scene: Scene) -> dict[str, Any]:
     }
 
 
-def review_target_text(session: Session, item: ReviewItem, canonical_text: str) -> str:
-    """返回队列目标的原文；不依赖前端另行分页加载候选列表。"""
-
-    target = (
-        session.get(Quote, item.quote_id)
-        if item.quote_id
-        else session.get(Gap, item.gap_id)
-        if item.gap_id
-        else None
-    )
-    if target is None:
-        return ""
-    return canonical_text[target.start_cp : target.end_cp]
-
-
-def review_item_out(item: ReviewItem, *, target_text: str = "",
-                    kind: QuoteKind | None = None) -> ReviewItemOut:
+def review_item_out(
+    item: ReviewItem, *, target_text: str = "", kind: QuoteKind | None = None,
+    chapter_id: str | None = None,
+) -> ReviewItemOut:
     reason = item.reason
-    data = load_json(item.candidates_json, {})
-    if item.queue_status is not ReviewQueueStatus.RESOLVED and isinstance(data, dict):
+    data = json_object(item.candidates_json)
+    if item.queue_status is not ReviewQueueStatus.RESOLVED:
         if reason is ReviewReason.LOW_CONFIDENCE and data.get("reason") == "unknown_quote_kind":
             reason = ReviewReason.UNKNOWN_QUOTE_KIND
         elif (reason is ReviewReason.LOW_CONFIDENCE
@@ -96,7 +84,8 @@ def review_item_out(item: ReviewItem, *, target_text: str = "",
         target_text=target_text,
         reason=reason,
         queue_status=item.queue_status,
-        candidates=load_json(item.candidates_json, {}),
+        candidates=data,
+        chapter_id=chapter_id,
         annotation_version=item.annotation_version,
         resolved_by_correction_id=item.resolved_by_correction_id,
         version=item.version,
@@ -105,10 +94,15 @@ def review_item_out(item: ReviewItem, *, target_text: str = "",
     )
 
 
-def _version_scope(book_version_id: str):  # noqa: ANN202
-    quote_ids = select(Quote.id).where(Quote.book_version_id == book_version_id)
-    gap_ids = select(Gap.id).where(Gap.book_version_id == book_version_id)
-    return or_(ReviewItem.quote_id.in_(quote_ids), ReviewItem.gap_id.in_(gap_ids))
+def _version_rows(stmt, book_version_id: str):
+    """The target constraint makes the two indexed branches disjoint."""
+    quotes = stmt.join(Quote, Quote.id == ReviewItem.quote_id).where(
+        Quote.book_version_id == book_version_id,
+    )
+    gaps = stmt.join(Gap, Gap.id == ReviewItem.gap_id).where(
+        Gap.book_version_id == book_version_id,
+    )
+    return quotes.union_all(gaps)
 
 
 def _display_reason():
@@ -130,35 +124,34 @@ def _display_reason():
 
 
 def review_counts(session: Session, book_version_id: str) -> ReviewItemCountsOut:
-    # Count in SQLite: large candidate JSON payloads are irrelevant to counters.
-    scope = _version_scope(book_version_id)
-    target = case(
-        (ReviewItem.quote_id.is_not(None), "quote:" + ReviewItem.quote_id),
-        else_="gap:" + ReviewItem.gap_id,
-    )
-    status_rows = session.execute(
-        select(
-            ReviewItem.queue_status,
-            func.count(),
-            func.count(func.distinct(target)),
-        )
-        .where(scope)
-        .group_by(ReviewItem.queue_status)
-    ).all()
-    display_reason = _display_reason()
-    reason_rows = session.execute(
-        select(display_reason, func.count())
-        .outerjoin(Annotation, Annotation.quote_id == ReviewItem.quote_id)
-        .where(scope).group_by(display_reason)
-    ).all()
-    total_targets = session.scalar(select(func.count(func.distinct(target))).where(scope))
-    return ReviewItemCountsOut(
-        total=sum(count for _, count, _ in status_rows),
-        by_status={status.value: count for status, count, _ in status_rows},
-        by_reason={str(reason): count for reason, count in reason_rows},
-        targets_total=total_targets or 0,
-        targets_by_status={status.value: targets for status, _, targets in status_rows},
-    )
+    # Keep large candidate payloads inside SQLite. A target may have several
+    # reasons, even with different statuses, so the three totals are independent.
+    rows = select(
+        ReviewItem.queue_status.label("status"),
+        _display_reason().label("reason"),
+        case(
+            (ReviewItem.quote_id.is_not(None), "q" + ReviewItem.quote_id),
+            else_="g" + ReviewItem.gap_id,
+        ).label("target"),
+    ).select_from(ReviewItem).outerjoin(Annotation, Annotation.quote_id == ReviewItem.quote_id)
+    scope = _version_rows(rows, book_version_id).cte()
+    target_count = func.count(func.distinct(scope.c.target))
+    statuses = select(
+        literal("status"), scope.c.status, func.count(), target_count,
+    ).group_by(scope.c.status)
+    reasons = select(literal("reason"), scope.c.reason, func.count(), 0).group_by(scope.c.reason)
+    totals = select(literal("total"), None, func.count(), target_count).select_from(scope)
+    counts = ReviewItemCountsOut(total=0)
+    # Start with NULL so SQLAlchemy does not coerce reason keys to the status enum.
+    for group, key, count, targets in session.execute(totals.union_all(statuses, reasons)):
+        if group == "total":
+            counts.total, counts.targets_total = count, targets
+        elif group == "status":
+            counts.by_status[key] = count
+            counts.targets_by_status[key] = targets
+        else:
+            counts.by_reason[key] = count
+    return counts
 
 
 def get_review_item_or_404(session: Session, item_id: str) -> ReviewItem:
@@ -182,45 +175,53 @@ def list_review_items(
 ) -> tuple[list[ReviewItemOut], str | None]:
     from ..api.pagination import chronological_cursor, encode_cursor
 
+    scope = _version_rows(
+        select(ReviewItem.id, ReviewItem.queue_status, ReviewItem.created_at), book_version_id,
+    ).cte()
+    # Keep the status predicate from starting a scan of other books' reviews.
+    if sqlite3.sqlite_version_info >= (3, 35):
+        scope = scope.prefix_with("MATERIALIZED")
+    page = select(scope.c.id, scope.c.created_at)
+    if queue_status is not None:
+        page = page.where(scope.c.queue_status == queue_status)
+    if cursor:
+        page = page.where(chronological_cursor(session, scope.c, cursor))
+    page = page.order_by(scope.c.created_at, scope.c.id)
+    if not (chapter_id or scene_id or reason):
+        # The common queue needs no text or JSON to decide which IDs fit the page.
+        page = page.limit(limit + 1)
+    page = page.subquery()
     stmt = (
         select(
             ReviewItem,
-            func.coalesce(Quote.start_cp, Gap.start_cp),
-            func.coalesce(Quote.end_cp, Gap.end_cp),
+            func.coalesce(Gap.start_cp, Quote.start_cp),
+            func.coalesce(Gap.end_cp, Quote.end_cp),
             Annotation.kind,
+            Quote.chapter_id,
         )
-        .outerjoin(
-            Quote,
-            ReviewItem.quote_id == Quote.id,
-        )
+        .select_from(ReviewItem)
+        .join(page, page.c.id == ReviewItem.id)
         .outerjoin(Gap, ReviewItem.gap_id == Gap.id)
+        .outerjoin(Quote, and_(
+            Quote.id == func.coalesce(ReviewItem.quote_id, Gap.right_quote_id),
+            Quote.book_version_id == book_version_id,
+        ))
         .outerjoin(Annotation, Annotation.quote_id == ReviewItem.quote_id)
-        .where(_version_scope(book_version_id))
     )
     if chapter_id:
-        stmt = stmt.where(
-            ReviewItem.quote_id.in_(select(Quote.id).where(Quote.chapter_id == chapter_id))
-        )
+        stmt = stmt.where(Quote.chapter_id == chapter_id)
     if scene_id:
-        stmt = stmt.where(
-            ReviewItem.quote_id.in_(
-                select(Annotation.quote_id).where(Annotation.scene_id == scene_id)
-            )
-        )
+        stmt = stmt.where(Annotation.scene_id == scene_id)
     if reason is not None:
         stmt = stmt.where(_display_reason() == reason.value)
-    if queue_status is not None:
-        stmt = stmt.where(ReviewItem.queue_status == queue_status)
-    if cursor:
-        stmt = stmt.where(chronological_cursor(session, ReviewItem, cursor))
-    stmt = stmt.order_by(ReviewItem.created_at, ReviewItem.id).limit(limit + 1)
+    stmt = stmt.order_by(page.c.created_at, page.c.id).limit(limit + 1)
     rows = list(session.execute(stmt))
     has_more = len(rows) > limit
     rows = rows[:limit]
     items = [
         review_item_out(row, target_text=canonical_text[start:end] if start is not None else "",
-                        kind=kind)
-        for row, start, end, kind in rows
+                        kind=kind, chapter_id=chapter)
+        for row, start, end, kind, chapter in rows
     ]
     next_cursor = (
         encode_cursor([rows[-1][0].created_at.isoformat(), rows[-1][0].id])
@@ -235,26 +236,28 @@ def review_item_detail(
 ) -> ReviewItemDetailOut:
     annotation: Annotation | None = None
     scene: Scene | None = None
-    context_before = context_after = ""
-    if item.quote_id:
-        quote = session.get(Quote, item.quote_id)
-        annotation = session.execute(
-            select(Annotation).where(Annotation.quote_id == item.quote_id)
-        ).scalar_one_or_none()
+    target = session.get(Quote, item.quote_id) if item.quote_id else session.get(Gap, item.gap_id)
+    if target is None:
+        raise ApiError.not_found("待确认项的目标已不存在", review_item_id=item.id)
+    left_version = None
+    if isinstance(target, Quote):
+        annotation = session.scalar(select(Annotation).where(Annotation.quote_id == target.id))
         if annotation is not None and annotation.scene_id:
             scene = session.get(Scene, annotation.scene_id)
-        if quote is not None:
-            context_before = canonical_text[max(0, quote.start_cp - 120) : quote.start_cp]
-            context_after = canonical_text[quote.end_cp : quote.end_cp + 120]
-    elif item.gap_id:
-        gap = session.get(Gap, item.gap_id)
-        if gap is not None:
-            context_before = canonical_text[max(0, gap.start_cp - 120) : gap.start_cp]
-            context_after = canonical_text[gap.end_cp : gap.end_cp + 120]
+    else:
+        left_version = session.scalar(
+            select(Scene.version).join(Annotation, Annotation.scene_id == Scene.id)
+            .where(Annotation.quote_id == target.left_quote_id,
+                   Scene.book_version_id == target.book_version_id)
+        )
+    context_before = canonical_text[max(0, target.start_cp - 120) : target.start_cp]
+    context_after = canonical_text[target.end_cp : target.end_cp + 120]
     label_map = label_map_for_scene(session, scene.id) if scene is not None else {}
     return ReviewItemDetailOut(
-        item=review_item_out(item, target_text=review_target_text(session, item, canonical_text),
+        item=review_item_out(item, target_text=canonical_text[target.start_cp : target.end_cp],
                              kind=annotation.kind if annotation else None),
+        gap_decision=target.proposed_decision if isinstance(target, Gap) else None,
+        left_scene_version=left_version,
         annotation=annotation_out(annotation, label_map) if annotation is not None else None,
         scene=scene_ref_out(scene) if scene is not None else None,
         context_before=context_before,
@@ -309,7 +312,7 @@ def defer_review_item(session: Session, *, item: ReviewItem, note: str = "") -> 
             status_code=409,
         )
     if note:
-        candidates = load_json(item.candidates_json, {})
+        candidates = json_object(item.candidates_json)
         candidates["defer_note"] = note
         item.candidates_json = json.dumps(candidates, ensure_ascii=False)
     item.queue_status = ReviewQueueStatus.DEFERRED

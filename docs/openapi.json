@@ -8072,6 +8072,16 @@
           "decision": {
             "$ref": "#/components/schemas/GapDecision"
           },
+          "expected_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expected_scene_version": {
             "anyOf": [
               {
@@ -10187,6 +10197,28 @@
           "item": {
             "$ref": "#/components/schemas/ReviewItemOut"
           },
+          "gap_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left_scene_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left Scene Version"
+          },
           "annotation": {
             "anyOf": [
               {
@@ -10262,6 +10294,18 @@
               }
             ],
             "title": "Gap Id"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id",
+            "description": "列表所属章。场景边界按右侧对白归章。"
           },
           "target_text": {
             "type": "string",

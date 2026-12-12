@@ -7,14 +7,13 @@ import * as profilesApi from '../src/api/profiles'
 import * as reviewApi from '../src/api/review'
 import type { ReviewItemOut, ReviewQueueResponse } from '../src/api/types'
 import ReviewPage from '../src/pages/ReviewPage'
-import { bookFixture, gapFixture, quoteFixture } from './fixtures'
+import { bookFixture } from './fixtures'
 import { renderRoute } from './helpers'
 
 vi.mock(import('../src/api/books'), async original => ({
   queryKeys: (await original()).queryKeys,
   fetchBook: vi.fn(),
   fetchChapters: vi.fn(),
-  fetchQuotes: vi.fn(),
   fetchGaps: vi.fn(),
   fetchQuoteDetail: vi.fn(),
 }))
@@ -110,13 +109,10 @@ describe('ReviewPage', () => {
     vi.mocked(booksApi.fetchChapters).mockReset().mockResolvedValue([
       { id: 'c1', ordinal: 0, title: '第一章', start_cp: 0, end_cp: 60, source_href: null },
     ] as never)
-    vi.mocked(booksApi.fetchQuotes).mockReset().mockResolvedValue({
-      items: [quoteFixture()],
-      next_cursor: null,
-    })
-    vi.mocked(booksApi.fetchGaps).mockReset().mockResolvedValue({
-      items: [gapFixture('gap1')],
-      next_cursor: null,
+    vi.mocked(booksApi.fetchGaps).mockReset()
+    vi.mocked(reviewApi.fetchReviewItemDetail).mockReset().mockResolvedValue({
+      item: QUEUE.items![2], gap_decision: 'UNCERTAIN', left_scene_version: 7,
+      context_before: '「雨停了。」', context_after: '「走吧。」',
     })
     vi.mocked(reviewApi.fetchReviewQueue).mockReset().mockResolvedValue(QUEUE)
     vi.mocked(profilesApi.fetchProfiles).mockReset().mockResolvedValue([])
@@ -133,7 +129,7 @@ describe('ReviewPage', () => {
     expect(screen.getAllByText('「雨停了。」')).toHaveLength(1)
     expect(rows[1]).toHaveTextContent('少女合上伞。')
     expect(rows[1]).toHaveTextContent('原因：场景边界待确认')
-    expect(screen.getByTestId('review-counts')).toHaveTextContent('共 2 个对话')
+    expect(screen.getByTestId('review-counts')).toHaveTextContent('全书共 2 项')
     expect(screen.getByTestId('review-counts')).toHaveTextContent('待确认 2')
   })
 
@@ -203,13 +199,30 @@ describe('ReviewPage', () => {
     renderRoute('/books/:bookId/review', <ReviewPage />, '/books/b1/review')
     const rows = await screen.findAllByTestId('review-item')
     await userEvent.click(within(rows[1]).getByTestId('review-open-gap'))
+    expect(booksApi.fetchGaps).not.toHaveBeenCalled()
+    expect(await screen.findByTestId('quote-context')).toHaveTextContent('「雨停了。」少女合上伞。「走吧。」')
+    expect(reviewApi.fetchReviewItemDetail).toHaveBeenCalledWith('r2', expect.anything())
     await userEvent.click(within(rows[1]).getByTestId('gap-decision-BREAK'))
 
     await waitFor(() =>
       expect(reviewApi.submitGapCorrection).toHaveBeenCalledWith('gap1', {
-        decision: 'BREAK',
+        decision: 'BREAK', expectedDecision: 'UNCERTAIN', expectedSceneVersion: 7,
       }),
     )
+  })
+
+  it('边界按需读取，失败可重试，保存冲突保留真实错误', async () => {
+    vi.mocked(reviewApi.fetchReviewItemDetail).mockRejectedValueOnce(new Error('原文读取出错'))
+    vi.mocked(reviewApi.submitGapCorrection).mockRejectedValueOnce(new Error('另一页已更新边界'))
+    renderRoute('/books/:bookId/review', <ReviewPage />, '/books/b1/review')
+    const open = await screen.findByTestId('review-open-gap')
+    expect(reviewApi.fetchReviewItemDetail).not.toHaveBeenCalled()
+    await userEvent.click(open)
+    expect(await screen.findByRole('alert')).toHaveTextContent('原文读取出错')
+    await userEvent.click(screen.getByRole('button', { name: '重新读取' }))
+    await userEvent.click(await screen.findByTestId('gap-decision-CONTINUE'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('另一页已更新边界')
+    expect(open).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('筛选条件会带进队列查询（按章节）', async () => {
@@ -224,5 +237,8 @@ describe('ReviewPage', () => {
         expect.anything(),
       ),
     )
+    await userEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+    expect(screen.getByTestId('review-chapter')).toHaveValue('')
+    expect(screen.getByTestId('review-status')).toHaveValue('PENDING')
   })
 })
