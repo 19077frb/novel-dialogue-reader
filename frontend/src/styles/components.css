@@ -1,4 +1,10 @@
 .ndr-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.ndr-collapse-toggle[aria-expanded="true"] .ndr-icon { transform: rotate(180deg); }
+@keyframes ndr-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: no-preference) {
+  .ndr-collapse-toggle .ndr-icon { transition: transform 160ms ease; }
+  .ndr-spinner { animation: ndr-spin 1s linear infinite; }
+}
 .ndr-hint-inline { display: flex; align-items: baseline; gap: 6px; }
 .ndr-hint-inline > svg { flex-shrink: 0; align-self: flex-start; margin-top: 3px; }
 .ndr-list-pagination > .hint { margin-right: auto; }

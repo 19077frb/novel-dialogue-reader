@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 import { BookOpen, Library, ListTodo, Settings2, SlidersHorizontal } from 'lucide-react'
-import { MotionConfig } from 'motion/react'
 import { NavLink } from 'react-router-dom'
 
 const navigation = [
@@ -15,7 +14,7 @@ export function AppShell({ children, status, recovery }: {
   status: ReactNode
   recovery: ReactNode
 }) {
-  return <MotionConfig reducedMotion="user">
+  return (
     <div className="app-shell ndr-shell">
       <a className="ndr-skip-link" href="#ndr-main">跳到主要内容</a>
       <header className="ndr-shell-header">
@@ -34,12 +33,12 @@ export function AppShell({ children, status, recovery }: {
         <p className="ndr-shell-footer">TXT / EPUB · 本地书库</p>
       </header>
       <div className="ndr-shell-workspace">
-      <div className="ndr-shell-status">{status}</div>
-      {recovery}
-      <main className="ndr-main" id="ndr-main" tabIndex={-1}>
-        {children}
-      </main>
+        <div className="ndr-shell-status">{status}</div>
+        {recovery}
+        <main className="ndr-main" id="ndr-main" tabIndex={-1}>
+          {children}
+        </main>
       </div>
     </div>
-  </MotionConfig>
+  )
 }

@@ -24,7 +24,7 @@
 | 样式 | [global.css](frontend/src/styles/global.css) 的 `--ndr-*` 统一颜色、圆角、阴影和暗色模式。[nova.css](frontend/src/styles/nova.css) 映射语义令牌，不加载 Tailwind Preflight，保留表单与正文排版。 |
 | 导航与操作 | 书架、队列与两类设置页共用 `--ndr-page-content-gap`。设置导航复用 `.ndr-page-navigation` 和 `.ndr-section-nav`。导航链接保留链接语义，可用 `ndr-button` 或 `Button asChild`。按钮层级、禁用原因、折叠与分页见 [界面规范](AGENTS.md#前端-ui-风格统一规范)。 |
 | 状态 | React Query 管理服务端缓存，Zustand 管理书架排序、阅读导航和栏宽。设置草稿、任务记录、执行锁和阅读位置各自保存。折叠面板不能中断轮询或丢失编辑。 |
-| 交互 | 图标从 `lucide-react` 按名导入，动画用 `motion/react` 并尊重减少动态效果偏好。`react-resizable-panels` 调整阅读侧栏，dnd-kit 处理书架内部排序，外部文件走原生上传。 |
+| 交互 | 图标从 `lucide-react` 按名导入，折叠和等待反馈用 CSS，排序位移用 dnd-kit。动效遵循 `prefers-reduced-motion`。`react-resizable-panels` 调整阅读侧栏，dnd-kit 处理书架内部排序，外部文件走原生上传。 |
 
 ## 2. 本地开发
 
