@@ -11,7 +11,7 @@ import {
   runJobNow,
 } from '../api/jobs'
 import type { JobDetailOut } from '../api/types'
-import { TERMINAL_JOB_STATES } from '../processing/jobCompletion'
+import { outputRejected, TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 import { CollapsibleBlock } from './CollapsibleBlock'
 import { OperationTimer } from './OperationTimer'
 import { ReadErrorNotice } from './ReadErrorNotice'
@@ -32,6 +32,7 @@ export const JOB_KIND_LABELS: Record<string, string> = {
 }
 
 export function jobStateLabel(job: Pick<JobDetailOut, 'state' | 'progress'>): string {
+  if (outputRejected(job)) return '已暂停，等待重试'
   if (job.progress?.stage === 'write_queue_waiting') return '等待保存'
   if (job.progress?.stage === 'write_queue_active') return '正在保存'
   if (job.progress?.stage === 'local_finalization_pending') return '正在保存状态'

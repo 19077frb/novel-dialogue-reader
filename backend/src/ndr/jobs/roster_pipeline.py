@@ -29,12 +29,14 @@ from ..llm.sourced_roster import (
     IsolatedRosterFailure,
     SourcedRosterOutput,
     compile_isolated_sourced_roster,
+    normalize_roster,
 )
 from ..storage.models import BookVersion, Chapter, InferenceRun, Job
 from ..storage.retention_policy import apply_completed_job_retention
 from ..storage.run_archive import decode_archive, save_run_archive
 from ..storage.transactions import database_error_detail, finish_local_write
 from .local_finalization import save_returned_receipt
+from .output_recovery import pause_for_output
 
 _ACTIVE = set()
 _GUARD = threading.Lock()
@@ -88,8 +90,11 @@ class _Pipeline:
             if stage:
                 checkpoint.setdefault("roster_pipeline", {})["failed_stage"] = stage
             job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
-            job.state, job.last_error = state, message
-            self._progress(session, job, state.value.lower())
+            if state is JobState.PAUSED and message:
+                pause_for_output(job, message, calls=self.outcome.calls)
+            else:
+                job.state, job.last_error = state, message
+                self._progress(session, job, state.value.lower())
         finish_local_write(self.sessions, persist_halt)
         log_event("roster_pipeline_stopped", level=logging.WARNING, job_id=self.job_id,
                   stage=stage or self.current_stage, state=state.value,
@@ -378,7 +383,12 @@ class _Pipeline:
                 self.snapshot,
             )
             checkpoint = json.loads(job.checkpoint_json or "{}")
-            entry = checkpoint.setdefault("roster_pipeline", {"binding": self.binding})
+            # Changing the accepted primary blocks also changes subsequent repair
+            # requests. Keep existing receipts bound to their original policy.
+            entry = checkpoint.setdefault("roster_pipeline", {
+                "binding": self.binding, "recover_shapes": bool(self.repair_policy),
+            })
+            recover_shapes = entry.get("recover_shapes") is True
             if entry.get("binding") != self.binding:
                 session.close()
                 self.halt(JobState.FAILED, "人物、原文或模型输入已改变，不能恢复旧提案",
@@ -399,6 +409,8 @@ class _Pipeline:
             }
 
         def initial(payload, run_id):
+            if recover_shapes:
+                payload = normalize_roster(payload)
             try:
                 output, facts, diagnostic = compile_isolated_sourced_roster(
                     payload, source_ref=run_id, **compile_args
@@ -432,7 +444,7 @@ class _Pipeline:
             except _Invalid as exc:
                 feedback = str(exc)
         else:
-            self.halt(JobState.FAILED, "人物主协议格式重试已耗尽：" + feedback[:400],
+            self.halt(JobState.PAUSED, "人物主协议格式重试已耗尽：" + feedback[:400],
                       reason_code="format_retries_exhausted")
 
         repair_error = None
@@ -457,11 +469,11 @@ class _Pipeline:
                             **({"roster_repair_binding": plan.fingerprint()}
                                if self.repair_policy else {}),
                         ),
-                        lambda raw, run_id, plan=plan: (
-                            compile_isolated_roster_repair if self.repair_policy
-                            else compile_roster_repair
-                        )(
-                            plan, raw, original=original, source_ref=run_id
+                        lambda raw, run_id, plan=plan: compile_isolated_roster_repair(
+                            plan, raw, original=original, source_ref=run_id,
+                            recover_shapes=recover_shapes,
+                        ) if self.repair_policy else compile_roster_repair(
+                            plan, raw, original=original, source_ref=run_id,
                         ),
                         attempt=index, retry_limit=max(0, repair_limit - 1), retry_type="repair",
                     )
@@ -489,7 +501,7 @@ class _Pipeline:
         }
         if not output.characters and plan.groups:
             self.halt(
-                JobState.FAILED, "人物修复后仍无有效身份：" + (repair_error or "修复次数已耗尽"),
+                JobState.PAUSED, "人物修复后仍无有效身份：" + (repair_error or "修复次数已耗尽"),
                 reason_code="no_valid_roster_after_repair",
             )
         self.check_stop()

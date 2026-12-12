@@ -22,6 +22,7 @@ from ..domain.characters import (
     CharacterMergeIn,
 )
 from ..domain.enums import ErrorCode, InferenceRunState, JobKind, JobPurpose, JobState
+from ..jobs.output_recovery import pause_for_output
 from ..jobs.request_keys import bind_request_key, find_request_job
 from ..jobs.roster import _build_adapter
 from ..jobs.service import digest_request, job_detail, profile_snapshot
@@ -306,6 +307,8 @@ def _validate_plan(output: MergeOutput, entries):
 
 def _validated_groups(payload, entries):
     """Isolate invalid groups, reserving references even from malformed groups."""
+    if isinstance(payload, dict) and isinstance(payload.get("groups"), dict):
+        payload = {**payload, "groups": [payload["groups"]]}
     if (not isinstance(payload, dict) or set(payload) != {"groups"}
             or not isinstance(payload["groups"], list) or len(payload["groups"]) > 500):
         # An invalid envelope cannot define a complete, bounded plan safely.
@@ -329,6 +332,10 @@ def _validated_groups(payload, entries):
             sources = raw.get("source_ids", [])
             if not isinstance(sources, list):
                 sources = [sources]
+                if isinstance(raw.get("source_ids"), str):
+                    raw = {**raw, "source_ids": sources}
+            if raw.get("preferred_name") == "":
+                raw = {**raw, "preferred_name": None}
             for key in [raw.get("target_id"), *sources]:
                 if isinstance(key, str):
                     key = refs.get(key, key)
@@ -662,7 +669,8 @@ def _finish_returned_merge(
                 checkpoint.update(saved_model_groups(raw), character_refs=character_refs(entries))
                 job.checkpoint_json = json.dumps(checkpoint, ensure_ascii=False)
         finish_local_write(factory, persist_returned, job_id=job_id)
-        payload = {key: value for key, value in dict(raw).items() if not key.startswith("_")}
+        payload = ({key: value for key, value in raw.items() if not key.startswith("_")}
+                   if isinstance(raw, dict) else raw)
         output, invalid_groups, validation_issues = _validated_groups(payload, entries)
         def finalize(session):
             job = session.get(Job, job_id)
@@ -740,6 +748,13 @@ def _finish_merge_failure(factory, job_id, run_id, exc, elapsed_ms, request=None
             job.state = JobState.NEEDS_RECONCILIATION if unknown else JobState.FAILED
             job.last_error = error[:1024]
             job.progress_json = json.dumps({"stage": "failed"})
+            malformed_groups = isinstance(exc, MergePlanError) and all(
+                issue["code"] == "invalid_group_schema" for issue in exc.issues
+            )
+            if (malformed_groups or isinstance(exc, ValidationError)
+                    or isinstance(exc, ProviderError)
+                    and exc.kind is ProviderErrorKind.INVALID_OUTPUT):
+                pause_for_output(job, error, calls=1)
             if isinstance(exc, (MergePlanError, ValidationError)):
                 checkpoint = json.loads(job.checkpoint_json or "{}")
                 if isinstance(exc, MergePlanError):
@@ -783,9 +798,7 @@ def _finish_merge_failure(factory, job_id, run_id, exc, elapsed_ms, request=None
             error_usage = exc.details.get("usage") if isinstance(exc, ProviderError) else None
             if isinstance(error_usage, dict) and not error_usage.get("unknown"):
                 run.usage_json = json.dumps(error_usage)
-        return JobState.NEEDS_RECONCILIATION if unknown else JobState.FAILED, int(
-            run_id is not None
-        )
+        return job.state if job else JobState.FAILED, int(run_id is not None)
     return finish_local_write(factory, settle, job_id=job_id)
 
 

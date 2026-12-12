@@ -6,6 +6,10 @@ export const TERMINAL_JOB_STATES = new Set([
   'COMPLETED', 'FAILED', 'BUDGET_EXHAUSTED', 'PAUSED', 'PARTIAL', 'NEEDS_RECONCILIATION',
 ])
 
+export function outputRejected(job: Pick<JobDetailOut, 'state' | 'progress'>): boolean {
+  return job.state === 'PAUSED' && job.progress?.stage === 'output_rejected'
+}
+
 /** 创建只代表派发成功；等待后台终态才能释放一个实际并发槽位。 */
 export async function waitForJobCompletion(
   initial: JobDetailOut,

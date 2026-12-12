@@ -260,7 +260,8 @@ def test_semantic_rejection_records_program_code_without_model_text(
     adapter = FakeProviderAdapter(script=[{"schema_version": "1.0", "labels": []}],
                                   usage={"total_tokens": 10})
     result = _run_with_fake(migrated_settings, job["id"], adapter)
-    assert result.state is JobState.FAILED and len(adapter.calls) == 1
+    assert result.state is JobState.PAUSED and len(adapter.calls) == 1
+    assert result.calls == 1 and result.usage["total_tokens"] == 10
     rejected = next(row for row in events(caplog, job["id"])
                     if row["event"] == "dialogue_output_rejected")
     assert rejected["run_id"] and rejected["window_id"]

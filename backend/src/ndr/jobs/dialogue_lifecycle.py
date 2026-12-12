@@ -182,10 +182,12 @@ def restore_dispatch(session, *, job_id, window_id, request, snapshot, fingerpri
     return None
 
 
-def verify_receipts(session, *, job_id, window_id, snapshot, fingerprint_for):
-    """Check the whole saved chain even when an existing review checkpoint restores primary."""
+def verify_receipts(session, *, job_id, window_id, snapshot, fingerprint_for, primary):
+    """Verify the frozen chain and prefer its last correction over a newly repairable primary."""
     job = session.get(Job, job_id)
     ids = json.loads(job.checkpoint_json or "{}").get("dialogue_receipts", {}).get(window_id, [])
+    correction = None
+    matched_primary = False
     for run_id in ids:
         run = session.get(InferenceRun, run_id)
         archive = returned_archive(run) if run is not None else None
@@ -197,3 +199,19 @@ def verify_receipts(session, *, job_id, window_id, snapshot, fingerprint_for):
                 or json.loads(run.profile_snapshot_json or "{}") != (snapshot or {})
                 or fingerprint_for(request, snapshot) != run.request_fingerprint):
             raise ReceiptRecoveryError("保存的对白回执或模型配置已改变；不会自动重发")
+        if request.get("review_stage"):
+            continue
+        if request == primary:
+            matched_primary = True
+            correction = None
+        elif matched_primary:
+            messages = request.get("messages")
+            if (not isinstance(messages, list) or messages[:-1] != primary["messages"]
+                    or not isinstance(messages[-1], dict) or messages[-1].get("role") != "user"
+                    or not str(messages[-1].get("content")).startswith("上一次输出无效：")
+                    or {k: v for k, v in request.items()
+                        if k not in {"messages", "max_tokens_override"}}
+                    != {k: v for k, v in primary.items() if k != "messages"}):
+                raise ReceiptRecoveryError("纠错请求与原始对白请求不一致；不会自动重发")
+            correction = request
+    return correction

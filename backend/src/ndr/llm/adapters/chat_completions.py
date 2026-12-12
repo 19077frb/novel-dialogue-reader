@@ -26,9 +26,10 @@ from ..adapter import (
     UsageRecord,
 )
 from ..errors import InvalidModelOutput, ProviderError, ProviderErrorKind
+from ..model_json import check_json_tree, load_json_object, unique_fields
 from ..prompts.connection import CONNECTION_PROMPT_VERSION, build_connection_messages
 from ..receipt import ProviderResult
-from ..validation import load_json_object, parse_output
+from ..validation import parse_output
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 # 连接测试要把「原样回显的小 JSON」装下：64 会让部分模型（尤其带缩进或代码块时）被截断成坏 JSON。
@@ -48,7 +49,27 @@ def sanitize(text: str, *, limit: int = ERROR_BODY_SNIPPET_CHARS) -> str:
         if position >= 0:
             cleaned = cleaned[:position] + "[已脱敏]"
             lowered = cleaned.lower()
-    return cleaned[:limit]
+    return cleaned[:limit].encode("utf-8", "backslashreplace").decode("utf-8")[:limit]
+
+
+def _text_blocks(parts: list[Any]) -> str | None:
+    """仅按原顺序组合正文。遇到未知块不能跳过，以免拼出不完整的答案。"""
+
+    chunks = []
+    for part in parts:
+        if isinstance(part, str):
+            chunks.append(part)
+            continue
+        if not isinstance(part, Mapping):
+            return None
+        kind = part.get("type")
+        if kind in ("thinking", "redacted_thinking", "reasoning", "reasoning_content"):
+            continue
+        text = part.get("text")
+        if kind not in (None, "text", "output_text") or not isinstance(text, str):
+            return None
+        chunks.append(text)
+    return "".join(chunks)
 
 
 def _status_to_kind(status_code: int) -> ProviderErrorKind:
@@ -199,14 +220,29 @@ class ChatCompletionsAdapter:
                          "body": snippet},
                 receipt={"http_status": response.status_code, "body": response.text},
             )
+        data = None
         try:
-            data = response.json()
-        except json.JSONDecodeError as exc:
+            data = response.json(object_pairs_hook=unique_fields)
+            check_json_tree(data)
+        except (ValueError, RecursionError, InvalidModelOutput) as exc:
+            # 不能将无法归档的响应树带入深拷贝。保留原始响应文本和可独立验证的用量。
+            details: dict[str, Any] = {
+                "stage": "http_response_json", "status_code": response.status_code,
+                "reason_code": "invalid_response_json", "body": sanitize(response.text),
+            }
+            if isinstance(data, dict):
+                usage = data.get("usage")
+                try:
+                    check_json_tree(usage)
+                except ValueError:
+                    usage = None
+                details["usage"] = self.normalize_usage(usage).as_dict()
+                if self._finish_reason_of(data) == "length":
+                    details["finish_reason"] = "length"
             raise ProviderError(
                 ProviderErrorKind.INVALID_OUTPUT,
-                "提供方响应不是 JSON",
-                details={"stage": "http_response_json", "status_code": response.status_code,
-                         "reason_code": "invalid_response_json", "body": sanitize(response.text)},
+                "提供方响应不是有效 JSON，或含冲突字段、无效字符、超限数字或过深嵌套",
+                details=details,
                 receipt={"http_status": response.status_code, "body": response.text},
             ) from exc
         if not isinstance(data, dict):
@@ -238,13 +274,12 @@ class ChatCompletionsAdapter:
 
     @classmethod
     def _content_of(cls, data: Mapping[str, Any]) -> str:
-        snippet = cls._response_snippet(data)
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             raise ProviderError(
                 ProviderErrorKind.INVALID_OUTPUT, "响应缺少 choices",
                 details={"stage": "model_content", "reason_code": "missing_choices",
-                         "body": snippet},
+                         "body": cls._response_snippet(data)},
             )
         first = choices[0]
         if not isinstance(first, Mapping):
@@ -252,7 +287,7 @@ class ChatCompletionsAdapter:
                 ProviderErrorKind.INVALID_OUTPUT,
                 "choices[0] 结构异常",
                 details={"stage": "model_content", "reason_code": "invalid_choice",
-                         "body": snippet},
+                         "body": cls._response_snippet(data)},
             )
         message = first.get("message")
         if not isinstance(message, Mapping):
@@ -260,22 +295,36 @@ class ChatCompletionsAdapter:
                 ProviderErrorKind.INVALID_OUTPUT,
                 "choices[0].message 缺失",
                 details={"stage": "model_content", "reason_code": "missing_message",
-                         "body": snippet},
+                         "body": cls._response_snippet(data)},
             )
         content = message.get("content")
-        if isinstance(content, list):
-            # 某些兼容服务返回分片数组
-            text = "".join(
-                str(part.get("text", "")) for part in content if isinstance(part, Mapping)
-            )
+        finish_reason = cls._finish_reason_of(data)
+        if (finish_reason in ("tool_calls", "function_call", "content_filter", "refusal")
+                or any(message.get(key) for key in ("tool_calls", "function_call", "refusal"))):
+            text = None
+        elif isinstance(content, dict) and finish_reason != "length":
+            if "type" in content:
+                text = _text_blocks([content])
+            else:
+                text = json.dumps(content, ensure_ascii=False)
+        elif isinstance(content, list):
+            text = _text_blocks(content)
+        elif content is None:
+            text = ""
         else:
-            text = content if isinstance(content, str) else ""
+            text = content if isinstance(content, str) else None
+        if text is None:
+            raise ProviderError(
+                ProviderErrorKind.INVALID_OUTPUT, "模型未返回可独立解析的文本答案",
+                details={"stage": "model_content", "reason_code": "invalid_response_object",
+                         "finish_reason": finish_reason, "body": cls._response_snippet(data)},
+            )
         if not text.strip():
             # 空内容的真实原因要写在错误里：finish_reason / reasoning_content 都是常见线索
-            finish_reason = first.get("finish_reason")
             reasoning = message.get("reasoning_content")
             details: dict[str, Any] = {
-                "stage": "model_content", "reason_code": "empty_content", "body": snippet,
+                "stage": "model_content", "reason_code": "empty_content",
+                "body": cls._response_snippet(data),
             }
             hint = "模型返回空内容"
             if isinstance(finish_reason, str) and finish_reason:
@@ -297,6 +346,11 @@ class ChatCompletionsAdapter:
             raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, hint, details=details)
         return text
 
+    def _parse_content(self, text: str, data: Mapping[str, Any]) -> dict[str, Any]:
+        parsed = load_json_object(text, recover=self._finish_reason_of(data) != "length")
+        # 用量、恢复行数等顶层元数据只能来自传输层或本地校验，原文另存于回执。
+        return {key: value for key, value in parsed.items() if not key.startswith("_")}
+
     async def test_connection(self) -> ConnectionTestResult:
         """微型结构化任务：检查鉴权 + 输出可解析（不代表小说效果）。"""
 
@@ -313,7 +367,7 @@ class ChatCompletionsAdapter:
                 model=self.model,
                 detail=f"{exc.code.value}: {exc.message}",
                 adapter=self.name,
-                usage=None,
+                usage=exc.details.get("usage"),
             )
 
         usage = self.normalize_usage(data.get("usage")).as_dict()
@@ -323,7 +377,7 @@ class ChatCompletionsAdapter:
             detail = f"{exc.code.value}: {exc.message}"
             if exc.kind is ProviderErrorKind.INVALID_OUTPUT:
                 # 空 content / 结构异常时把响应片段带出来：真实提供方需要看原始返回才能定位
-                snippet = sanitize(json.dumps(data, ensure_ascii=False))
+                snippet = self._response_snippet(self._redact(data))
                 detail = f"{detail}；响应片段：{snippet or '（空）'}"
             return ConnectionTestResult(
                 ok=False,
@@ -336,13 +390,12 @@ class ChatCompletionsAdapter:
             )
 
         try:
-            # 与标注链路共用同一种解析：整段 JSON 或整段 ```json 代码块都接受
-            parse_output(text)
+            parse_output(self._parse_content(text, data))
         except InvalidModelOutput as exc:
             issues = (exc.details or {}).get("issues") or []
             summary = "；".join(
                 (".".join(str(part) for part in issue.get("loc", ())) or "root")
-                + f": {issue.get('msg', '')}"
+                + f": {issue.get('message', '')}"
                 for issue in issues[:3]
             )
             finish_reason = self._finish_reason_of(data)
@@ -351,17 +404,16 @@ class ChatCompletionsAdapter:
                 parts.append(f"finish_reason={finish_reason}")
             if summary:
                 parts.append(f"问题：{summary}")
-            parts.append(f"原始输出片段：{sanitize(text, limit=200) or '（空）'}")
+            parts.append(f"原始输出片段：{sanitize(self._redact(text)) or '（空）'}")
             return ConnectionTestResult(
                 ok=False,
                 protocol=self.protocol,
                 model=self.model,
-                detail="；".join(parts),
+                detail=self._redact("；".join(parts)),
                 latency_ms=elapsed_ms,
                 adapter=self.name,
                 usage=usage,
             )
-        usage = self.normalize_usage(data.get("usage"))
         return ConnectionTestResult(
             ok=True,
             protocol=self.protocol,
@@ -369,7 +421,7 @@ class ChatCompletionsAdapter:
             detail="连接成功，且返回结构可解析（未评估小说标注效果）。",
             latency_ms=elapsed_ms,
             adapter=self.name,
-            usage=usage.as_dict(),
+            usage=usage,
         )
 
     async def generate_labels(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -389,7 +441,7 @@ class ChatCompletionsAdapter:
             data, _elapsed = await self._post(request)
         except ProviderError as exc:
             exc.receipt = self._private_receipt(request, getattr(exc, "receipt", None))
-            exc.details = self._private_receipt({}, exc.details)["response"]
+            self._redact_diagnostics(exc.details)
             raise
         receipt = self._private_receipt(request, data)
         usage = self.normalize_usage(data.get("usage")).as_dict()
@@ -397,7 +449,7 @@ class ChatCompletionsAdapter:
             text = self._content_of(data)
         except ProviderError as exc:
             exc.receipt = receipt
-            exc.details = self._private_receipt({}, exc.details)["response"]
+            self._redact_diagnostics(exc.details)
             # 请求已得到提供方响应时，内容异常也要保留真实 usage，供任务层结算。
             exc.details.setdefault("usage", usage)
             if "max_tokens" in request:
@@ -405,38 +457,53 @@ class ChatCompletionsAdapter:
                 exc.message += f"；本次请求实际 max_tokens={request['max_tokens']}"
             raise
         try:
-            # 与连接测试同一套解析：整段 JSON 或整段代码块都接受
-            parsed = load_json_object(text)
+            parsed = self._parse_content(text, data)
         except InvalidModelOutput as exc:
             finish_reason = self._finish_reason_of(data)
             message = exc.message
             if finish_reason == "length":
-                message += "（提供方因输出上限被截断；重试会自动提高 max_tokens）"
+                message += "（输出已被截断，请核对输出上限或思考设置）"
+                if "max_tokens" in request:
+                    message += f"；本次请求实际 max_tokens={request['max_tokens']}"
+            details = {
+                "stage": "model_json",
+                "reason_code": "invalid_model_json",
+                "body": sanitize(self._redact(text)),
+                "usage": usage,
+                "finish_reason": finish_reason,
+                "requested_max_tokens": request.get("max_tokens"),
+                **exc.details,
+            }
+            self._redact_diagnostics(details)
             raise ProviderError(
-                ProviderErrorKind.INVALID_OUTPUT,
-                message,
-                details={
-                    "stage": "model_json",
-                    "reason_code": "invalid_model_json",
-                    "body": sanitize(text),
-                    "usage": usage,
-                    "finish_reason": finish_reason,
-                    **(exc.details or {}),
-                },
-                receipt=receipt,
+                ProviderErrorKind.INVALID_OUTPUT, message, details=details, receipt=receipt
             ) from exc
-        # This reserved field is transport metadata, never model-authored JSON.
         parsed["_usage"] = usage
         return ProviderResult(parsed, receipt=receipt)
 
+    def _redact(self, value: Any) -> Any:
+        """按字符串值脱敏，避免在序列化后替换短凭据破坏 JSON 结构和用量。"""
+
+        if not self._api_key:
+            return value
+        if isinstance(value, str):
+            return value.replace(self._api_key, "[REDACTED]")
+        if isinstance(value, dict):
+            return {self._redact(key): self._redact(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._redact(item) for item in value]
+        return value
+
+    def _redact_diagnostics(self, details: dict[str, Any]) -> None:
+        # 只替换外来文本。保留内部错误分类、截断标记和真实计量，以便调度与恢复。
+        for key in ("body", "endpoint", "reasoning_snippet", "stop_reason", "finish_reason"):
+            if key == "finish_reason" and details.get(key) == "length":
+                continue
+            if key in details:
+                details[key] = self._redact(details[key])
+
     def _private_receipt(self, request, response):
-        # Store no headers; remove the actual credential even if echoed in a
-        # provider body or parameter. Public errors still contain snippets only.
-        encoded = json.dumps({"request": request, "response": response}, ensure_ascii=False)
-        if self._api_key:
-            secret = json.dumps(self._api_key, ensure_ascii=False)[1:-1]
-            encoded = encoded.replace(secret, "[REDACTED]")
-        return json.loads(encoded)
+        return {"request": self._redact(request), "response": self._redact(response)}
 
     def estimate_tokens(self, text: str) -> TokenEstimate:
         """保守估算：CJK 约 1 token/字，其它字符约 1 token/4 字符（依据为启发式，置信度低）。"""

@@ -18,7 +18,7 @@ import { ProposalDiagnostics } from './ProposalDiagnostics'
 import { JOB_STATE_LABELS } from './JobPanel'
 import { getProcessingPreferences, rosterRepairOptions } from '../processing/preferences'
 import { readJournal, writeJournal, removeJournal } from '../processing/journal'
-import { TERMINAL_JOB_STATES } from '../processing/jobCompletion'
+import { outputRejected, TERMINAL_JOB_STATES } from '../processing/jobCompletion'
 import { freshIdempotencyKey, fetchRecentJobs } from '../api/jobs'
 import type {
   JobDetailOut,
@@ -365,6 +365,9 @@ export function CharacterRosterPanel({
       )}
       {rosterJobId && job.data?.state === 'FAILED' && (
         <p className="status-error">人物分析失败：{job.data.last_error ?? '未知错误'}</p>
+      )}
+      {rosterJobId && job.data && outputRejected(job.data) && (
+        <p className="hint" role="status">{job.data.last_error}</p>
       )}
 
       {roster.data?.status === 'CONFIRMED' && !textlessCompleted && (

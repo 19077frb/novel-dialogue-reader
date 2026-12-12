@@ -34,6 +34,8 @@ from ndr.storage.models import (
     Job,
     JobWindow,
     Quote,
+    ResultCache,
+    ReviewItem,
     Scene,
     SpeakerGroup,
 )
@@ -299,7 +301,7 @@ def test_short_jobs_format_retry_is_metered_and_unknown_usage_stops(
             budget={"max_format_retries": 1}, reading_mode="reread")
         adapter = ShortJobAdapter(bad_first=True, known_usage=known_usage, discover=True)
         result = _run_with_fake(migrated_settings, job["id"], adapter)
-        assert result.state is (JobState.COMPLETED if known_usage else JobState.FAILED), result.errors
+        assert result.state is (JobState.COMPLETED if known_usage else JobState.PAUSED), result.errors
         assert len(adapter.calls) == (2 if known_usage else 1)
         with factory() as session:
             runs = list(session.scalars(select(InferenceRun).where(InferenceRun.job_id == job["id"])))
@@ -537,7 +539,7 @@ def test_preview_then_process_reuses_cache_and_idempotency(
     assert len(adapter.calls) == 2
 
 
-def test_failed_model_output_error_keeps_raw_snippet(
+def test_unusable_output_keeps_diagnostics_and_waits_for_explicit_retry(
     fake_provider_client: TestClient, migrated_settings: Settings
 ) -> None:
     """真实提供方返回空内容/坏结构时，任务错误信息必须带脱敏片段。"""
@@ -551,10 +553,10 @@ def test_failed_model_output_error_keeps_raw_snippet(
         "模型返回空内容",
         details={"body": '{"choices": [{"finish_reason": "length", "message": {"content": ""}}]}'},
     )
-    # 连续两次坏输出（首次 + 纠错重发各一次）才允许失败：证明重发是有上限的
+    # 首次和纠错都无效，不能当作完成，也不能在刷新时继续计费。
     adapter = FakeProviderAdapter(script=[failure, failure])
     outcome = _run_with_fake(migrated_settings, job["id"], adapter)
-    assert outcome.state is JobState.FAILED
+    assert outcome.state is JobState.PAUSED and outcome.calls == 2
 
     response = fake_provider_client.post(
         f"/api/books/{data['book_id']}/estimates",
@@ -570,6 +572,64 @@ def test_failed_model_output_error_keeps_raw_snippet(
         assert stored is not None and stored.last_error is not None
         assert "原始输出片段" in stored.last_error
         assert "finish_reason" in stored.last_error
+        assert json.loads(stored.progress_json)["stage"] == "output_rejected"
+        assert session.scalar(select(Annotation)) is None
+        assert session.scalar(select(ResultCache)) is None
+
+    recovery = fake_provider_client.get(f"/api/jobs/{job['id']}/recovery").json()["data"]
+    assert [(a["action"], a["paid"]) for a in recovery["actions"]] == [("resume", True)]
+    assert _run_with_fake(migrated_settings, job["id"], adapter).state is JobState.PAUSED
+    assert len(adapter.calls) == 2
+    from ndr.jobs.resumption import admit_job_resume
+
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        assert admit_job_resume(session, migrated_settings, session.get(Job, job["id"]))
+    result = _run_with_fake(migrated_settings, job["id"], adapter)
+    assert result.state is JobState.COMPLETED and len(adapter.calls) == 3
+
+
+def test_explicit_retry_reserves_unknown_charge_before_another_call(
+    fake_provider_client, migrated_settings, monkeypatch,
+):
+    from ndr.jobs import scheduler
+    from ndr.jobs.resumption import admit_job_resume
+
+    monkeypatch.setattr(scheduler, "_output_token_reserve", lambda *_: 50_000)
+    data = _import(fake_provider_client)
+    job = _create_job(fake_provider_client, data["book_id"], _fake_profile(fake_provider_client),
+                      key="unknown-charge", budget={"max_input_tokens": 90_000, "max_format_retries": 0})
+    adapter = FakeProviderAdapter(script=[ProviderError(ProviderErrorKind.INVALID_OUTPUT, "空响应")])
+    assert _run_with_fake(migrated_settings, job["id"], adapter).state is JobState.PAUSED
+    with session_scope(migrated_settings) as factory, transaction(factory) as session:
+        assert admit_job_resume(session, migrated_settings, session.get(Job, job["id"]))
+    outcome = _run_with_fake(migrated_settings, job["id"], adapter)
+    assert outcome.state is JobState.BUDGET_EXHAUSTED and len(adapter.calls) == 1
+
+
+def test_legacy_bad_row_preserves_independent_labels_and_records_warning(
+    fake_provider_client, migrated_settings,
+):
+    book = _import(fake_provider_client)
+    job = _create_job(fake_provider_client, book["book_id"], _fake_profile(fake_provider_client),
+                      key="mixed-labels", budget={"max_format_retries": 0})
+
+    class BrokenRow(FakeProviderAdapter):
+        async def generate_labels(self, request):
+            output = await super().generate_labels(request)
+            assert len(output["labels"]) > 1
+            output["labels"][-1] = None
+            return output
+
+    adapter = BrokenRow()
+    result = _run_with_fake(migrated_settings, job["id"], adapter)
+    assert result.state is JobState.COMPLETED and len(adapter.calls) == 1
+    with session_scope(migrated_settings) as factory, factory() as session:
+        annotations = list(session.scalars(select(Annotation)))
+        assert len(annotations) == len(adapter.calls[0]["payload"]["target_quote_ids"])
+        warning = session.scalar(select(ReviewItem).where(ReviewItem.reason == "MODEL_OUTPUT_WARNING"))
+        assert warning is not None
+        assert session.scalar(select(ResultCache)) is None
+        assert "逐句" in session.get(Job, job["id"]).checkpoint_json
 
 
 def test_truncated_output_retry_raises_max_tokens(
@@ -636,21 +696,24 @@ def test_invalid_output_triggers_one_repair_retry(
 
 
 @pytest.mark.parametrize("limit,bad_count,expected_calls,expected_state", [
-    (0, 1, 1, JobState.FAILED),
+    (0, 1, 1, JobState.PAUSED),
     (2, 2, 3, JobState.COMPLETED),
-    (2, 10, 3, JobState.FAILED),
-    (5, 10, 6, JobState.FAILED),
+    (2, 10, 3, JobState.PAUSED),
+    (5, 10, 6, JobState.PAUSED),
 ])
-@pytest.mark.parametrize("provider_error", [False, True])
+@pytest.mark.parametrize("response", ["no_labels", "provider_error", "truncated_text"])
 def test_configured_validation_retry_limit_counts_every_attempt(
     fake_provider_client: TestClient, migrated_settings: Settings,
-    limit: int, bad_count: int, expected_calls: int, expected_state: JobState, provider_error: bool,
+    limit: int, bad_count: int, expected_calls: int, expected_state: JobState, response: str,
 ) -> None:
     data = _import(fake_provider_client)
     job = _create_job(fake_provider_client, data["book_id"], _fake_profile(fake_provider_client),
                       key="configured-retries", budget={"max_format_retries": limit})
-    bad = (ProviderError(ProviderErrorKind.INVALID_OUTPUT, "坏 JSON") if provider_error
-           else {"schema_version": "1.0", "labels": []})
+    bad = {
+        "no_labels": {"schema_version": "1.0", "labels": []},
+        "provider_error": ProviderError(ProviderErrorKind.INVALID_OUTPUT, "坏 JSON"),
+        "truncated_text": '{"labels":[',
+    }[response]
     adapter = FakeProviderAdapter(script=[bad] * bad_count, labeling_mode="deterministic",
                                   usage={"input_tokens": 10, "output_tokens": 20})
     outcome = _run_with_fake(migrated_settings, job["id"], adapter)

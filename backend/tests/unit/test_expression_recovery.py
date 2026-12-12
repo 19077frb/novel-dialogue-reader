@@ -121,6 +121,12 @@ def test_global_structure_is_still_rejected(change):
         recover_expression_output(raw, task())
 
 
+@pytest.mark.parametrize("row", [None, {"q": "Q1"}, {"q": "Q1", "kind": "bad"}])
+def test_unusable_proposal_cannot_complete_a_window_with_synthetic_unknowns(row):
+    with pytest.raises(InvalidModelOutput):
+        recover_expression_output({"labels": [row]}, task())
+
+
 def test_unsent_target_is_not_silently_removed():
     raw = payload()
     raw["labels"][0]["q"] = "Q99"

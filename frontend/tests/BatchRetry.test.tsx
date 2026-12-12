@@ -58,6 +58,20 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); clearBatchProgress('b1') })
 
+it.each([0, 1])('keeps explicit retry and usage safeguards after unusable output (%i unknown)', async unknown => {
+  const paused = { ...job('FAILED'), state: 'PAUSED' as const, unknown_usage_runs: unknown,
+    progress: { stage: 'output_rejected' }, last_error: '模型返回的内容无法安全使用' }
+  receipts.set(paused.id, paused)
+  vi.mocked(jobs.createJob).mockResolvedValueOnce(paused)
+  await start()
+  render(<Snapshot />)
+  const task = readSnapshot().tasks.find((item: { id: string }) => item.id === 'dialogue:c1:w1')
+  expect(task.retryable).toBe(unknown === 0)
+  expect(task.error).toContain('模型返回的内容无法安全使用')
+  if (unknown) expect(task.error).toContain('无法可靠执行 Token 上限')
+  expect(jobs.createJob).toHaveBeenCalledTimes(unknown ? 1 : 2)
+})
+
 it('does not recount old failed receipts across consecutive window retries', async () => {
   vi.mocked(jobs.createJob).mockImplementation(async () => job('FAILED'))
   await start()

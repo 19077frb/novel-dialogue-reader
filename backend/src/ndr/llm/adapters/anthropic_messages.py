@@ -109,16 +109,6 @@ class AnthropicMessagesAdapter(ChatCompletionsAdapter):
             request["output_config"] = output_config
         return request
 
-    async def _post(self, payload):
-        try:
-            data, elapsed = await super()._post(payload)
-        except ProviderError as exc:
-            exc.details = self._private_receipt({}, exc.details)["response"]
-            exc.receipt = self._private_receipt({}, exc.receipt)["response"]
-            raise
-        # Also redact echoed credentials in connection-test diagnostics.
-        return self._private_receipt({}, data)["response"], elapsed
-
     @staticmethod
     def _finish_reason_of(data):
         reason = data.get("stop_reason")
@@ -141,7 +131,7 @@ class AnthropicMessagesAdapter(ChatCompletionsAdapter):
                 raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, "Anthropic 内容块结构异常")
             if block.get("type") == "text" and isinstance(block.get("text"), str):
                 texts.append(block["text"])
-            elif block.get("type") not in {"thinking", "redacted_thinking"}:
+            elif block.get("type") not in ("thinking", "redacted_thinking"):
                 raise ProviderError(ProviderErrorKind.INVALID_OUTPUT, "Anthropic 返回了非文本结果",
                                     details=details)
         text = "".join(texts)

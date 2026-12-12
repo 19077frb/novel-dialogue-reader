@@ -5,13 +5,14 @@ import pytest
 from sqlalchemy import select
 
 from fixtures.api import create_fake_profile, import_sample
+from fixtures.jobs import assert_rejected_character_output
 from ndr.characters.facts import read_identity_records
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs.roster import run_character_roster_job
 from ndr.jobs.scheduler import reconcile_job, run_job
 from ndr.llm.adapters.fake import FakeProviderAdapter
 from ndr.llm.errors import ProviderError, ProviderErrorKind
-from ndr.storage.models import BookCharacter, BookVersion, InferenceRun, Job
+from ndr.storage.models import BookCharacter, BookVersion, ChapterCharacterRoster, InferenceRun, Job
 from ndr.storage.run_archive import decode_archive, encode_archive
 
 
@@ -188,6 +189,38 @@ def test_public_api_zero_repairs_keeps_valid_people_without_second_call(migrated
     assert saved(client, job)[1]["proposal_diagnostics"]["unresolved_groups"]
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_shape_recovery_is_frozen_before_primary_return_and_replay(migrated_client, legacy):
+    client = migrated_client
+    client.app.state.settings.retain_completed_call_details = True
+    _, job = prepare(client, api_options={"roster_repair_enabled": True, "max_roster_repairs": 1})
+    first, repair = primary(), fixed()
+    first["characters"][0]["evidence_refs"] = "L2"
+    if legacy:
+        repair["repairs"].insert(0, {"indices": [1], "characters": [person("c1", "林舟", "L2")]})
+    else:
+        repair["repairs"] = repair["repairs"][0]
+        repair["repairs"]["characters"] = repair["repairs"]["characters"][0]
+    adapter = CallbackAdapter([first], lambda: update(client, job, state=JobState.PAUSING))
+    assert run(client, job, adapter).state is JobState.PAUSED
+    if legacy:  # Previously frozen checkpoints had no recovery marker.
+        with client.app.state.session_factory() as session:
+            row = session.get(Job, job["id"])
+            checkpoint = json.loads(row.checkpoint_json)
+            del checkpoint["roster_pipeline"]["recover_shapes"]
+            row.checkpoint_json = json.dumps(checkpoint)
+            session.commit()
+    update(client, job, state=JobState.QUEUED)
+    resumed = FakeProviderAdapter(script=[deepcopy(repair)])
+    result = run(client, job, resumed)
+    assert result.state is JobState.COMPLETED and result.calls == len(resumed.calls) == 1
+    _, progress, runs = saved(client, job, include_archives=True)
+    assert progress["proposal_diagnostics"]["repair_succeeded"]
+    assert progress["proposal_diagnostics"]["isolated_indices"] == ([1, 2] if legacy else [2])
+    assert [item["archive"]["adapter_result"] for item in runs] == [first, repair]
+    assert [item["usage"]["total_tokens"] for item in runs] == [5, 7]
+
+
 def test_isolated_policy_keeps_valid_repair_and_only_retries_remaining_group(migrated_client):
     client = migrated_client
     client.app.state.settings.retain_completed_call_details = True
@@ -336,7 +369,7 @@ def test_known_failed_repairs_are_charged_and_preserve_first_valid_people(migrat
     data, job = prepare(client, max_roster_repairs=2)
     bad = {"schema_version": "wrong", "_usage": {"total_tokens": 7}}
     result = run(client, job, FakeProviderAdapter(script=[primary(all_bad=all_bad), bad, bad]))
-    assert result.state is (JobState.FAILED if all_bad else JobState.COMPLETED)
+    assert result.state is (JobState.PAUSED if all_bad else JobState.COMPLETED)
     assert result.calls == 3
     _, progress, runs = saved(client, job)
     assert [r["usage"]["total_tokens"] for r in runs] == [5, 7, 7]
@@ -350,8 +383,24 @@ def test_known_failed_repairs_are_charged_and_preserve_first_valid_people(migrat
             )
         )
         assert [p.canonical_name for p in people] == ([] if all_bad else ["林舟"])
-    if not all_bad:
+    if all_bad:
+        assert_rejected_character_output(client, job["id"], calls=3)
+    else:
         assert progress["proposal_diagnostics"]["unresolved_groups"] == [[2]]
+
+
+def test_primary_format_retries_exhausted_never_save_an_empty_roster(migrated_client):
+    client = migrated_client
+    _, job = prepare(client, api_options={"roster_repair_enabled": True, "max_format_retries": 1})
+    invalid = {"characters": None, "_usage": {"total_tokens": 3}}
+    result = run(client, job, FakeProviderAdapter(script=[invalid, invalid]))
+    assert result.state is JobState.PAUSED and result.calls == 2
+    assert_rejected_character_output(client, job["id"], calls=2)
+    assert [r["usage"]["total_tokens"] for r in saved(client, job)[2]] == [3, 3]
+    with client.app.state.session_factory() as session:
+        assert session.scalar(select(ChapterCharacterRoster).where(
+            ChapterCharacterRoster.chapter_id == job["range"]["chapter_id"],
+        )) is None
 
 
 def test_primary_format_failure_uses_separate_bounded_calls(migrated_client):

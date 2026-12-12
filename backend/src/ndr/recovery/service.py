@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..diagnostics import log_event
 from ..domain.enums import CredentialMode, InferenceRunState, JobKind, JobState
 from ..domain.recovery import JobRecoveryOut, RecoveryActionOut
+from ..jobs.output_recovery import output_rejected
 from ..jobs.scheduler import reconcile_stale_runs
 from ..jobs.service import job_windows
 from ..json_values import json_object
@@ -215,6 +216,15 @@ def job_recovery(
         last_error=job.last_error,
         updated_at=job.updated_at.isoformat(),
     )
+    if output_rejected(job):
+        if job.kind in {JobKind.CHARACTER_ROSTER, JobKind.CHARACTER_MERGE}:
+            result.actions = []
+            result.summary = ("请在全书人物页重新分析合并建议，可能再次计费。"
+                              if job.kind is JobKind.CHARACTER_MERGE
+                              else "请在预览与处理页重新分析本章人物，可能再次计费。")
+        else:
+            result.summary = f"已暂停，已完成的 {done} 个窗口会保留。继续处理可能再次计费。"
+        return result
     if job.kind is JobKind.CHARACTER_MERGE and job.state not in {
         JobState.QUEUED,
         JobState.RUNNING,

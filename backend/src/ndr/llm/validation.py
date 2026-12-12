@@ -2,15 +2,13 @@
 
 原则：
 
-- **不执行任何模型输出**，也不从长文本里“找看起来像 JSON 的片段”：
-  只接受整段 JSON 对象，或整段被 ``` 包裹的 JSON 代码块。
+- **不执行任何模型输出**，由 model_json 解析完整对象，不从长文本里截取片段。
 - 允许引用的 ID 集合由程序生成（:class:`LabelingTargets`）；引用未发送的内容一律判错。
 - 校验失败返回结构化问题，由调用方决定是否按 :class:`RetryPolicy` 有限重试。
 """
 
 from __future__ import annotations
 
-import json
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -22,6 +20,7 @@ from ..characters.names import valid_display_name
 from ..domain.enums import Assignment, GapDecision
 from .errors import InvalidModelOutput, ProviderError, ProviderErrorKind
 from .expression_contract import ExpressionLlmOutput, has_owner_contract
+from .model_json import load_json_object
 from .schemas import LlmOutput, NewSpeaker, QuoteLabel
 
 MAX_LABEL_ATTEMPTS = 2
@@ -79,46 +78,6 @@ class RetryPolicy:
         if retries_used >= self.max_format_retries:
             return False
         return error.kind is ProviderErrorKind.INVALID_OUTPUT
-
-
-def _strip_code_fence(text: str) -> str:
-    stripped = text.strip()
-    if not stripped.startswith("```"):
-        return stripped
-    lines = stripped.splitlines()
-    if len(lines) < 3 or not lines[-1].strip().startswith("```"):
-        raise InvalidModelOutput("代码块没有正确闭合，拒绝解析。")
-    body = "\n".join(lines[1:-1])
-    # 去掉语言标记行（```json）
-    first_line = lines[0].strip().lstrip("`").strip().lower()
-    if first_line in {"json", "json5", ""}:
-        return body.strip()
-    raise InvalidModelOutput(f"不支持的代码块标记：{lines[0].strip()[:20]}")
-
-
-def load_json_object(payload: str) -> dict[str, Any]:
-    """把模型返回的**整段**文本解析成 JSON 对象。
-
-    只接受两种形态：整段 JSON 对象，或整段被 ``` 包裹的 JSON 代码块；
-    绝不在长文本里“找看起来像 JSON 的片段”——那会把解释性文字当成数据。
-    """
-
-    text = _strip_code_fence(payload)
-    if not text:
-        raise InvalidModelOutput("模型返回空内容。")
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise InvalidModelOutput(
-            "模型输出不是合法 JSON（不接受从长文本中截取片段）。",
-            details={
-                "reason": f"{exc.msg} at line {exc.lineno} column {exc.colno}",
-                "snippet": text[:200],
-            },
-        ) from exc
-    if not isinstance(data, dict):
-        raise InvalidModelOutput("模型输出的顶层必须是 JSON 对象。")
-    return data
 
 
 def parse_output(

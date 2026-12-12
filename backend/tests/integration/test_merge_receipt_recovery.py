@@ -9,6 +9,7 @@ from sqlalchemy.exc import OperationalError
 from tests.integration.test_character_directory import _auto_job, _merge_group
 from tests.integration.test_character_directory import populated as populated
 
+from fixtures.jobs import assert_rejected_character_output
 from ndr.characters import auto_merge
 from ndr.domain.enums import InferenceRunState, JobState
 from ndr.jobs import local_finalization
@@ -129,7 +130,8 @@ def test_merge_semantic_failure_keeps_returned_archive_and_usage(
     groups = [_merge_group(ids)]
     adapter = FakeProviderAdapter(script=[{"groups": groups} if failure == "apply" else {"bad": []}],
                                   usage={"total_tokens": 40})
-    assert run(client, job, adapter) == (JobState.FAILED, 1)
+    expected = JobState.PAUSED if failure == "schema" else JobState.FAILED
+    assert run(client, job, adapter) == (expected, 1)
     with client.app.state.session_factory() as session:
         attempt = session.scalar(select(InferenceRun).where(InferenceRun.job_id == job["id"]))
         assert json.loads(attempt.usage_json)["total_tokens"] == 40
@@ -213,7 +215,7 @@ def test_merge_unrecoverable_result_does_not_offer_local_resume(migrated_client,
         usage=None if case == "budget_unknown" else {"total_tokens": 20000 if case == "budget_excess" else 40},
     )
     state, _ = run(client, job, adapter)
-    assert state is (JobState.FAILED if case == "invalid_output" else JobState.BUDGET_EXHAUSTED)
+    assert state is (JobState.PAUSED if case == "invalid_output" else JobState.BUDGET_EXHAUSTED)
     with client.app.state.session_factory() as session:
         current = session.get(Job, job["id"])
         assert not auto_merge.has_returned_merge_result(session, current)
@@ -227,7 +229,8 @@ def test_merge_provider_error_keeps_response_receipt_and_usage(migrated_client, 
                           details={"usage": {"total_tokens": 40}},
                           receipt={"response": {"body": "synthetic invalid JSON"}})
     adapter = FakeProviderAdapter(script=[error])
-    assert run(client, job, adapter) == (JobState.FAILED, 1)
+    assert run(client, job, adapter) == (JobState.PAUSED, 1)
+    assert_rejected_character_output(client, job["id"])
     with client.app.state.session_factory() as session:
         attempt = session.scalar(select(InferenceRun).where(InferenceRun.job_id == job["id"]))
         archive = decode_archive(attempt.call_archive)

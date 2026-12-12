@@ -38,12 +38,14 @@ from ..llm.sourced_roster import (
     SOURCED_ROSTER_VERSIONS,
     compile_isolated_sourced_roster,
     compile_sourced_roster,
+    normalize_roster,
 )
 from ..storage.models import BookVersion, Chapter, InferenceRun, Job
 from ..storage.retention_policy import apply_completed_job_retention
 from ..storage.transactions import database_error_detail, finish_local_write, sqlite_lock_error
 from ..storage.write_queue import writer_job_scope
 from .local_finalization import save_returned_receipt
+from .output_recovery import pause_for_output
 
 ROSTER_MAX_TOKENS = 2000
 _ACTIVE = set()
@@ -435,16 +437,19 @@ def _run_character_roster_job(
             run.usage_json = _attempt_usage_json(raw)
         save_returned_receipt(session_factory, persist_returned, job_id=job_id)
         call_stage = "validation"
+        if not isinstance(raw, dict):
+            raise ValueError("人物提案必须是对象")
         payload = {
             key: value
-            for key, value in dict(raw).items()
+            for key, value in raw.items()
             if not str(key).startswith("_")
         }
         identity_facts = None
         diagnostics = {}
         if protocol == SOURCED_ROSTER_VERSION:
             output, identity_facts, diagnostics = compile_isolated_sourced_roster(
-                payload, original=original, chapter_start=chapter_start, chapter_end=chapter_end,
+                normalize_roster(payload), original=original,
+                chapter_start=chapter_start, chapter_end=chapter_end,
                 allowed_character_ids=allowed_character_ids, source_ref=run_id,
                 known_character_names=known_character_names,
             )
@@ -493,13 +498,18 @@ def _run_character_roster_job(
                 if not restored:
                     run.elapsed_ms = int((time.monotonic() - started) * 1000)
                 run.usage_json = _attempt_usage_json(raw, exc)
+            outcome.state = JobState.NEEDS_RECONCILIATION if unknown else JobState.FAILED
             if job is not None:
-                job.state = JobState.NEEDS_RECONCILIATION if unknown else JobState.FAILED
+                job.state = outcome.state
                 job.last_error = (f"{exc.code.value}: 人物分析失败：{exc}"
                                   if isinstance(exc, ProviderError) else f"人物分析失败：{exc}")
                 job.progress_json = json.dumps({"stage": job.state.value.lower(), "calls": 1})
+                if (call_stage == "validation" and isinstance(exc, ValueError)
+                        or isinstance(exc, ProviderError)
+                        and exc.kind is ProviderErrorKind.INVALID_OUTPUT):
+                    pause_for_output(job, str(exc), calls=1)
+                    outcome.state = job.state
                 session.commit()
-            outcome.state = JobState.NEEDS_RECONCILIATION if unknown else JobState.FAILED
             outcome.errors.append("invalid_model_output")
             return outcome
 

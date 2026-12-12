@@ -1,7 +1,7 @@
 """Final-attempt recovery of local defects, never acceptance of invalid evidence."""
 
 from collections import defaultdict, deque
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 
 from pydantic import ValidationError
@@ -16,6 +16,27 @@ from .expression_diagnostics import AUX_FIELDS, OWNER_KINDS
 from .validation import load_json_object
 
 RECOVERY_VERSION = "expression-local-recovery-1"
+
+
+def normalize_expression_lists(raw: dict) -> dict:
+    """Wrap single entries without changing identifiers, proof or the call archive."""
+    result = copy(raw)  # Preserve ProviderResult metadata, including restored_attempt.
+    for field in ("breaks", "needs_context"):
+        if isinstance(raw.get(field), str):
+            result[field] = [raw[field]]
+    for field in ("labels", "new_characters"):
+        rows = raw.get(field)
+        if isinstance(rows, dict):
+            rows = [rows]
+        if not isinstance(rows, list):
+            continue
+        result[field] = [
+            {**row, "evidence": [row["evidence"]]}
+            if isinstance(row, dict) and isinstance(row.get("evidence"), str) else row
+            for row in rows
+            if field != "labels" or row is not None
+        ]
+    return result
 
 
 def retain_valid_retry_rows(payload, previous, task):
@@ -44,10 +65,11 @@ def retain_valid_retry_rows(payload, previous, task):
     if not invalid or current.get("breaks", []) != prior.get("breaks", []):
         return current, ()
     known = {c.ref for c in task.candidates}
-    old = {row["q"]: row for row in prior["labels"]}
+    old = {row["q"]: row for row in prior["labels"] if row is not None}
     rows = defaultdict(list)
     for row in current["labels"]:
-        rows[row["q"]].append(row)
+        if row is not None:
+            rows[row["q"]].append(row)
     restored = {}
     for q in task.quote_ids:
         stable = task.references[q]
@@ -71,7 +93,9 @@ def retain_valid_retry_rows(payload, previous, task):
     if not restored:
         return current, ()
     combined = deepcopy(current)
-    combined["labels"] = [row for row in current["labels"] if row["q"] not in restored]
+    combined["labels"] = [
+        row for row in current["labels"] if row is not None and row["q"] not in restored
+    ]
     combined["labels"].extend(restored.values())
     try:
         _, remaining = checked(combined)
@@ -102,10 +126,14 @@ def recover_expression_output(payload, task):
     targets = set(task.quote_ids)
     by_quote = defaultdict(list)
     for row in raw["labels"]:
+        if row is None:
+            continue  # A null slot cannot identify any target. Never match it by position.
         if (not isinstance(row, dict) or not isinstance(row.get("q"), str)
                 or row["q"] not in targets):
             raise InvalidModelOutput("Cannot recover unprovided expression targets")
         by_quote[row["q"]].append(row)
+    if not by_quote:
+        raise InvalidModelOutput("Cannot recover an empty expression proposal")
     view, _, _ = nonblank_evidence_view(task)
     proofs = {r["ref"] for r in view["context"] if "ref" in r}
     breaks = raw.get("breaks", [])
@@ -199,6 +227,10 @@ def recover_expression_output(payload, task):
             normalized[q] = {"q": q, "kind": "unknown"}
     if not warnings:
         raise InvalidModelOutput("No recoverable local expression defects")
+    if len(warnings) == len(task.quote_ids) and all(
+        row["kind"] == "unknown" for row in normalized.values()
+    ):
+        raise InvalidModelOutput("No identifiable expression remains")
     used = {row.get("character") for row in normalized.values()
             if isinstance(row.get("character"), str)}
     recovered = {
